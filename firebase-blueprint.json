@@ -1,0 +1,296 @@
+{
+  "entities": {
+    "User": {
+      "title": "Unified User Account",
+      "description": "Authoritative BLACK BOX unified identity document keyed by Firebase Auth UID in Firestore users collection",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "primaryEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "normalizedEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "originalSignupProvider": { "type": "string", "enum": ["google", "facebook", "github"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatarUrl": { "type": "string", "maxLength": 1024 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "generatedAccountId": { "type": "string", "pattern": "^bb-[a-z0-9]{8}$" },
+        "preferredLanguage": { "type": "string", "enum": ["ar-EG", "en-US", "fr-FR", "it-IT", "ru-RU", "zh-CN", "de-DE"] },
+        "balance": { "type": "number" },
+        "ordersCount": { "type": "integer" },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "status": { "type": "string", "enum": ["active", "suspended", "deleted"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "primaryEmail",
+        "normalizedEmail",
+        "originalSignupProvider",
+        "displayName",
+        "username",
+        "generatedAccountId",
+        "preferredLanguage",
+        "role",
+        "status",
+        "balance",
+        "ordersCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuthIdentity": {
+      "title": "Linked Firebase Auth Provider",
+      "description": "Mirror of linked Google, Facebook, or GitHub provider on the user's Firebase Auth account",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "provider": { "type": "string", "enum": ["google", "facebook", "github"] },
+        "providerUserId": { "type": "string", "maxLength": 128 },
+        "verifiedEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "provider", "providerUserId", "verifiedEmail", "createdAt", "updatedAt"]
+    },
+    "UserSession": {
+      "title": "Tracked Firebase Auth Device Session",
+      "description": "Device and browser telemetry record linked to the user's Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 80 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "provider": { "type": "string", "enum": ["google", "facebook", "github"] },
+        "providerIdentity": { "type": "string", "maxLength": 254 },
+        "loginSourceProductId": { "type": "string", "maxLength": 64 },
+        "deviceClientId": { "type": "string", "maxLength": 80 },
+        "browserClientId": { "type": "string", "maxLength": 80 },
+        "deviceType": { "type": "string", "maxLength": 32 },
+        "deviceName": { "type": "string", "maxLength": 128 },
+        "osName": { "type": "string", "maxLength": 64 },
+        "osVersion": { "type": "string", "maxLength": 32 },
+        "browserName": { "type": "string", "maxLength": 64 },
+        "browserVersion": { "type": "string", "maxLength": 32 },
+        "deviceSignature": { "type": "string", "maxLength": 128 },
+        "browserSignature": { "type": "string", "maxLength": 128 },
+        "userAgent": { "type": "string", "maxLength": 512 },
+        "ipAddress": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["Active", "Expired", "Revoked", "Logged Out"] },
+        "endReason": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "endedAt": { "type": "string", "format": "date-time" },
+        "reauthenticatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "uid", "provider", "loginSourceProductId", "deviceClientId", "browserClientId", "deviceSignature", "browserSignature", "status", "createdAt", "lastActiveAt"]
+    },
+    "SecurityRestriction": {
+      "title": "Device or Browser Block Rule",
+      "description": "Client restriction rule enforced for a Firebase UID",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["browser", "device"] },
+        "clientId": { "type": "string", "maxLength": 80 },
+        "signature": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 160 },
+        "browserName": { "type": "string", "maxLength": 64 },
+        "browserVersion": { "type": "string", "maxLength": 32 },
+        "deviceType": { "type": "string", "maxLength": 32 },
+        "deviceName": { "type": "string", "maxLength": 128 },
+        "osName": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "createdBySessionId": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "liftedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "type", "clientId", "signature", "label", "active", "createdAt"]
+    },
+    "SecurityAuditLog": {
+      "title": "Security Audit Event",
+      "description": "Redacted append-only security event timeline entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "sessionId": { "type": "string", "maxLength": 80 },
+        "provider": { "type": "string", "maxLength": 32 },
+        "deviceSummary": { "type": "string", "maxLength": 200 },
+        "details": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "eventType", "createdAt"]
+    },
+    "ReservedUsername": {
+      "title": "Reserved Username Ledger",
+      "description": "Tracks active and previously reserved handles owned by a Firebase UID",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "reserved"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "ownerUid", "status", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "Zero-PII Public Profile",
+      "description": "Minimal public identity projection exposed on /:username",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "displayName", "status", "updatedAt"]
+    },
+    "EcosystemProduct": {
+      "title": "Ecosystem Product Registry",
+      "description": "Registered BLACK BOX ecosystem application metadata",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 80 },
+        "primaryDomain": { "type": "string", "maxLength": 255 },
+        "allowedRedirectOrigins": { "type": "array" },
+        "allowedScopes": { "type": "array" },
+        "description": { "type": "string", "maxLength": 400 },
+        "iconPath": { "type": "string", "maxLength": 255 },
+        "sortOrder": { "type": "integer" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["appId", "name", "primaryDomain", "allowedRedirectOrigins", "allowedScopes", "active"]
+    },
+    "ProductAuthorization": {
+      "title": "Per-Product Consent Grant",
+      "description": "Tracks user consent, scopes, auto-login, and auto-logout flags for a product",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "enum": ["bb-official", "bb-store", "bx-wallet", "bb-help"] },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "scopes": { "type": "array" },
+        "autoLogin": { "type": "boolean" },
+        "autoLogout": { "type": "boolean" },
+        "authorizedAt": { "type": "string", "format": "date-time" },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "productId", "status", "scopes", "autoLogin", "autoLogout", "updatedAt"]
+    },
+    "ProductSession": {
+      "title": "Tracked Product Session",
+      "description": "Product launch session linked to a parent device session under Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 80 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "enum": ["bb-official", "bb-store", "bx-wallet", "bb-help"] },
+        "productName": { "type": "string", "maxLength": 80 },
+        "productDomain": { "type": "string", "maxLength": 255 },
+        "parentAccountSessionId": { "type": "string", "maxLength": 80 },
+        "authorizationId": { "type": "string", "maxLength": 64 },
+        "loginSource": { "type": "string", "maxLength": 64 },
+        "deviceType": { "type": "string", "maxLength": 32 },
+        "deviceName": { "type": "string", "maxLength": 128 },
+        "osName": { "type": "string", "maxLength": 64 },
+        "osVersion": { "type": "string", "maxLength": 32 },
+        "browserName": { "type": "string", "maxLength": 64 },
+        "browserVersion": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Active", "Expired", "Revoked", "Logged Out"] },
+        "endReason": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "endedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "uid", "productId", "productName", "productDomain", "parentAccountSessionId", "authorizationId", "loginSource", "status", "createdAt", "lastActiveAt"]
+    },
+    "LegacyRetainedRecord": {
+      "title": "Retained Legacy Collection Record",
+      "description": "Existing collection preserved in Firestore without destructive modification",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Unified user profile documents keyed by Firebase Auth UID (retains existing user records)"
+    },
+    "/users/{userId}/auth_identities/{provider}": {
+      "schema": "AuthIdentity",
+      "description": "Connected Firebase Auth social providers for userId"
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": "UserSession",
+      "description": "Device and browser session activity records linked to Firebase Auth UID"
+    },
+    "/users/{userId}/restrictions/{restrictionId}": {
+      "schema": "SecurityRestriction",
+      "description": "User-managed browser and device restrictions"
+    },
+    "/users/{userId}/audit_logs/{eventId}": {
+      "schema": "SecurityAuditLog",
+      "description": "Append-only security audit log entries"
+    },
+    "/users/{userId}/product_authorizations/{productId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retired cross-product authorization subcollection retained non-destructively and locked in rules"
+    },
+    "/users/{userId}/product_sessions/{productSessionId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retired cross-product session subcollection retained non-destructively and locked in rules"
+    },
+    "/users/{userId}/maherHistory/{messageId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retained legacy subcollection preserved read-only for owner"
+    },
+    "/users/{userId}/maherSettings/position": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retained legacy settings document preserved read-only for owner"
+    },
+    "/reserved_usernames/{username}": {
+      "schema": "ReservedUsername",
+      "description": "Atomic username ownership and reservation ledger"
+    },
+    "/public_profiles/{username}": {
+      "schema": "PublicProfile",
+      "description": "Zero-PII public profile lookup projection"
+    },
+    "/ecosystem_products/{appId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retired cross-product registry retained non-destructively and locked in rules"
+    },
+    "/gift_codes/{codeId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retained legacy collection preserved without deletion"
+    },
+    "/verification_requests/{requestId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retained legacy collection preserved without deletion"
+    },
+    "/admin_logs/{logId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retained legacy collection preserved without deletion"
+    },
+    "/sub_admins/{adminId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retained legacy collection preserved without deletion"
+    },
+    "/transactions/{txId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retained legacy collection preserved without deletion"
+    },
+    "/verification_tokens/{tokenId}": {
+      "schema": "LegacyRetainedRecord",
+      "description": "Retained legacy collection preserved without deletion"
+    }
+  }
+}

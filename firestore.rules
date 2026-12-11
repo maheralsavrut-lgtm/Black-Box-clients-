@@ -1,0 +1,401 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Security Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function isValidUsernameFormat(name) {
+      return name is string &&
+        name.size() >= 3 &&
+        name.size() <= 30 &&
+        name.matches('^[a-z0-9][a-z0-9._\\-]{1,28}[a-z0-9]$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && (
+        exists(/databases/$(database)/documents/sub_admins/$(request.auth.uid)) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        )
+      );
+    }
+
+    function isSupportedLocale(lang) {
+      return lang in ['ar-EG', 'en-US', 'fr-FR', 'it-IT', 'ru-RU', 'zh-CN', 'de-DE'];
+    }
+
+    function isSupportedProvider(p) {
+      return p in ['google', 'facebook', 'github'];
+    }
+
+    function isValidSessionStatus(status) {
+      return status in ['Active', 'Expired', 'Revoked', 'Logged Out'];
+    }
+
+    // 3. Validation Blueprints
+    function isValidNewUser(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'primaryEmail', 'normalizedEmail', 'originalSignupProvider',
+          'displayName', 'username', 'generatedAccountId', 'preferredLanguage',
+          'role', 'status', 'balance', 'ordersCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'primaryEmail', 'normalizedEmail', 'originalSignupProvider',
+          'displayName', 'avatarUrl', 'username', 'generatedAccountId',
+          'preferredLanguage', 'role', 'status', 'balance', 'ordersCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.primaryEmail is string && data.primaryEmail.size() >= 3 && data.primaryEmail.size() <= 254 &&
+        data.normalizedEmail is string && data.normalizedEmail.size() >= 3 && data.normalizedEmail.size() <= 254 &&
+        isSupportedProvider(data.originalSignupProvider) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 1024)) &&
+        isValidUsernameFormat(data.username) &&
+        data.generatedAccountId is string && data.generatedAccountId.matches('^bb-[a-z0-9]{8}$') &&
+        isSupportedLocale(data.preferredLanguage) &&
+        data.role == 'user' &&
+        data.status == 'active' &&
+        data.balance == 0 &&
+        data.ordersCount == 0 &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidUserUpdate(next, prev) {
+      return !next.diff(prev).affectedKeys().hasAny([
+          'role', 'permissions', 'balance', 'ordersCount', 'orders_count',
+          'bx_balance', 'real_balance', 'tier', 'status', 'createdAt', 'id'
+        ]) &&
+        next.updatedAt == request.time &&
+        (!('displayName' in next) || (next.displayName is string && next.displayName.size() >= 1 && next.displayName.size() <= 80)) &&
+        (!('preferredLanguage' in next) || isSupportedLocale(next.preferredLanguage)) &&
+        (!('avatarUrl' in next) || next.avatarUrl == null || (next.avatarUrl is string && next.avatarUrl.size() <= 1024)) &&
+        (!('username' in next) || isValidUsernameFormat(next.username));
+    }
+
+    function isValidAuthIdentity(data, userId, providerId) {
+      return data.keys().hasAll(['id', 'uid', 'provider', 'providerUserId', 'verifiedEmail', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'provider', 'providerUserId', 'verifiedEmail', 'createdAt', 'updatedAt']) &&
+        data.id == providerId &&
+        data.uid == userId &&
+        isSupportedProvider(data.provider) &&
+        data.provider == providerId &&
+        data.providerUserId is string && data.providerUserId.size() >= 1 && data.providerUserId.size() <= 128 &&
+        data.verifiedEmail is string && data.verifiedEmail.size() >= 3 && data.verifiedEmail.size() <= 254 &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidUserSession(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'uid', 'provider', 'loginSourceProductId',
+          'deviceClientId', 'browserClientId', 'deviceSignature', 'browserSignature',
+          'status', 'createdAt', 'lastActiveAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionId', 'uid', 'provider', 'providerIdentity', 'loginSourceProductId',
+          'deviceClientId', 'browserClientId', 'deviceType', 'deviceName',
+          'osName', 'osVersion', 'browserName', 'browserVersion',
+          'deviceSignature', 'browserSignature', 'userAgent', 'ipAddress',
+          'status', 'endReason', 'createdAt', 'lastActiveAt', 'expiresAt',
+          'endedAt', 'reauthenticatedAt'
+        ]) &&
+        data.sessionId == sessionId &&
+        data.uid == userId &&
+        isSupportedProvider(data.provider) &&
+        (!('providerIdentity' in data) || (data.providerIdentity is string && data.providerIdentity.size() <= 254)) &&
+        data.loginSourceProductId is string && data.loginSourceProductId.size() >= 1 && data.loginSourceProductId.size() <= 64 &&
+        data.deviceClientId is string && data.deviceClientId.size() >= 8 && data.deviceClientId.size() <= 80 &&
+        data.browserClientId is string && data.browserClientId.size() >= 8 && data.browserClientId.size() <= 80 &&
+        data.deviceSignature is string && data.deviceSignature.size() >= 8 && data.deviceSignature.size() <= 128 &&
+        data.browserSignature is string && data.browserSignature.size() >= 8 && data.browserSignature.size() <= 128 &&
+        (!('deviceType' in data) || (data.deviceType is string && data.deviceType.size() <= 32)) &&
+        (!('deviceName' in data) || (data.deviceName is string && data.deviceName.size() <= 128)) &&
+        (!('osName' in data) || (data.osName is string && data.osName.size() <= 64)) &&
+        (!('osVersion' in data) || (data.osVersion is string && data.osVersion.size() <= 32)) &&
+        (!('browserName' in data) || (data.browserName is string && data.browserName.size() <= 64)) &&
+        (!('browserVersion' in data) || (data.browserVersion is string && data.browserVersion.size() <= 32)) &&
+        (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 512)) &&
+        (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 64)) &&
+        (!('endReason' in data) || data.endReason == null || (data.endReason is string && data.endReason.size() <= 240)) &&
+        isValidSessionStatus(data.status) &&
+        data.createdAt is timestamp &&
+        data.lastActiveAt == request.time &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+        (!('endedAt' in data) || data.endedAt == null || data.endedAt is timestamp) &&
+        (!('reauthenticatedAt' in data) || data.reauthenticatedAt == null || data.reauthenticatedAt is timestamp);
+    }
+
+    function isValidRestriction(data, userId, restrictionId) {
+      return data.keys().hasAll(['id', 'uid', 'type', 'clientId', 'signature', 'label', 'active', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'type', 'clientId', 'signature', 'label',
+          'browserName', 'browserVersion', 'deviceType', 'deviceName', 'osName',
+          'active', 'createdBySessionId', 'createdAt', 'liftedAt'
+        ]) &&
+        data.id == restrictionId &&
+        data.uid == userId &&
+        data.type in ['browser', 'device'] &&
+        data.clientId is string && data.clientId.size() >= 8 && data.clientId.size() <= 80 &&
+        data.signature is string && data.signature.size() >= 8 && data.signature.size() <= 128 &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 160 &&
+        (!('browserName' in data) || data.browserName == null || (data.browserName is string && data.browserName.size() <= 64)) &&
+        (!('browserVersion' in data) || data.browserVersion == null || (data.browserVersion is string && data.browserVersion.size() <= 32)) &&
+        (!('deviceType' in data) || data.deviceType == null || (data.deviceType is string && data.deviceType.size() <= 32)) &&
+        (!('deviceName' in data) || data.deviceName == null || (data.deviceName is string && data.deviceName.size() <= 128)) &&
+        (!('osName' in data) || data.osName == null || (data.osName is string && data.osName.size() <= 64)) &&
+        (!('createdBySessionId' in data) || (data.createdBySessionId is string && data.createdBySessionId.size() <= 80)) &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        (!('liftedAt' in data) || data.liftedAt == null || data.liftedAt is timestamp);
+    }
+
+    function isValidAuditLog(data, userId, eventId) {
+      return data.keys().hasAll(['id', 'uid', 'eventType', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'eventType', 'sessionId', 'provider', 'deviceSummary', 'details', 'createdAt']) &&
+        data.id == eventId &&
+        data.uid == userId &&
+        data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 80 &&
+        (!('sessionId' in data) || data.sessionId == null || (data.sessionId is string && data.sessionId.size() <= 80)) &&
+        (!('provider' in data) || data.provider == null || (data.provider is string && data.provider.size() <= 32)) &&
+        (!('deviceSummary' in data) || data.deviceSummary == null || (data.deviceSummary is string && data.deviceSummary.size() <= 200)) &&
+        (!('details' in data) || (data.details is map && data.details.keys().size() <= 12)) &&
+        data.createdAt == request.time;
+    }
+
+    function isValidReservedUsername(data, username) {
+      return data.keys().hasAll(['username', 'ownerUid', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['username', 'ownerUid', 'status', 'updatedAt']) &&
+        data.username == username &&
+        isValidUsernameFormat(data.username) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.status in ['active', 'reserved'] &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidPublicProfile(data, username) {
+      return data.keys().hasAll(['username', 'displayName', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['username', 'displayName', 'status', 'updatedAt']) &&
+        data.username == username &&
+        isValidUsernameFormat(data.username) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.status in ['active', 'inactive'] &&
+        data.updatedAt == request.time;
+    }
+
+    // 4. Users & User-Owned Subcollections (Strict Cross-User & Admin Isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isEmailVerified() &&
+        isOwner(userId) &&
+        isValidNewUser(incoming(), userId) &&
+        getAfter(/databases/$(database)/documents/reserved_usernames/$(incoming().username)).data.ownerUid == request.auth.uid;
+      allow update: if isValidId(userId) &&
+        isEmailVerified() &&
+        isOwner(userId) &&
+        isValidUserUpdate(incoming(), existing()) && (
+          // Action 1: Profile / Preferences / Avatar sync
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLanguage', 'avatarUrl', 'updatedAt']) ||
+          // Action 2: Username update synced atomically with reserved_usernames & public_profiles
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt']) &&
+            getAfter(/databases/$(database)/documents/reserved_usernames/$(incoming().username)).data.ownerUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/public_profiles/$(incoming().username)).data.status == 'active'
+          ) ||
+          // Action 3: One-time hydration of missing unified fields on existing legacy user records
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid', 'username', 'generatedAccountId', 'preferredLanguage',
+              'primaryEmail', 'normalizedEmail', 'originalSignupProvider',
+              'displayName', 'avatarUrl', 'updatedAt'
+            ]) &&
+            (!('uid' in incoming().diff(existing()).affectedKeys()) || !('uid' in existing())) &&
+            (!('generatedAccountId' in incoming().diff(existing()).affectedKeys()) || !('generatedAccountId' in existing())) &&
+            (!('primaryEmail' in incoming().diff(existing()).affectedKeys()) || !('primaryEmail' in existing())) &&
+            (!('normalizedEmail' in incoming().diff(existing()).affectedKeys()) || !('normalizedEmail' in existing())) &&
+            (!('originalSignupProvider' in incoming().diff(existing()).affectedKeys()) || !('originalSignupProvider' in existing()))
+          )
+        );
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /auth_identities/{providerId} {
+        allow get: if isValidId(userId) && isSupportedProvider(providerId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isSupportedProvider(providerId) && isEmailVerified() && isOwner(userId) &&
+          isValidAuthIdentity(incoming(), userId, providerId) &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isSupportedProvider(providerId) && isEmailVerified() && isOwner(userId) &&
+          isValidAuthIdentity(incoming(), userId, providerId) &&
+          incoming().createdAt == existing().createdAt;
+        allow delete: if isValidId(userId) && isSupportedProvider(providerId) && isOwner(userId);
+      }
+
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(sessionId) && isEmailVerified() && isOwner(userId) &&
+          isValidUserSession(incoming(), userId, sessionId) &&
+          incoming().status == 'Active' &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(sessionId) && isEmailVerified() && isOwner(userId) &&
+          isValidUserSession(incoming(), userId, sessionId) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().provider == existing().provider &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'lastActiveAt', 'endedAt', 'endReason',
+            'userAgent', 'browserVersion', 'osVersion',
+            'ipAddress', 'reauthenticatedAt', 'expiresAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+      }
+
+      match /restrictions/{restrictionId} {
+        allow get: if isValidId(userId) && isValidId(restrictionId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(restrictionId) && isEmailVerified() && isOwner(userId) &&
+          isValidRestriction(incoming(), userId, restrictionId) &&
+          incoming().active == true &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(restrictionId) && isEmailVerified() && isOwner(userId) &&
+          isValidRestriction(incoming(), userId, restrictionId) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'liftedAt']) &&
+          incoming().active == false &&
+          incoming().liftedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(restrictionId) && isOwner(userId);
+      }
+
+      match /audit_logs/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(eventId) && isEmailVerified() && isOwner(userId) &&
+          isValidAuditLog(incoming(), userId, eventId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+      }
+
+      // Retired cross-product subcollections (locked down non-destructively)
+      match /product_authorizations/{productId} {
+        allow read, write: if false;
+      }
+
+      match /product_sessions/{productSessionId} {
+        allow read, write: if false;
+      }
+
+      // Retained legacy subcollections (preserved read-only for owner)
+      match /maherHistory/{messageId} {
+        allow get: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create, update, delete: if false;
+      }
+
+      match /maherSettings/{settingId} {
+        allow get: if isValidId(userId) && isValidId(settingId) && isOwner(userId);
+        allow list: if false;
+        allow create, update, delete: if false;
+      }
+    }
+
+    // 5. Username Ownership Ledger & Zero-PII Public Profiles
+    match /reserved_usernames/{username} {
+      allow get: if isValidUsernameFormat(username) && isEmailVerified() && (
+        resource == null ||
+        existing().ownerUid == request.auth.uid
+      );
+      allow list: if false;
+      allow create: if isValidUsernameFormat(username) && isEmailVerified() &&
+        isValidReservedUsername(incoming(), username) &&
+        incoming().ownerUid == request.auth.uid;
+      allow update: if isValidUsernameFormat(username) && isEmailVerified() &&
+        isValidReservedUsername(incoming(), username) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == request.auth.uid;
+      allow delete: if isValidUsernameFormat(username) && isSignedIn() &&
+        existing().ownerUid == request.auth.uid;
+    }
+
+    match /public_profiles/{username} {
+      allow get: if isValidUsernameFormat(username) && (resource == null || existing().status == 'active');
+      allow list: if false;
+      allow create, update: if isValidUsernameFormat(username) && isEmailVerified() &&
+        isValidPublicProfile(incoming(), username) &&
+        getAfter(/databases/$(database)/documents/reserved_usernames/$(username)).data.ownerUid == request.auth.uid;
+      allow delete: if isValidUsernameFormat(username) && isSignedIn() &&
+        exists(/databases/$(database)/documents/reserved_usernames/$(username)) &&
+        get(/databases/$(database)/documents/reserved_usernames/$(username)).data.ownerUid == request.auth.uid;
+    }
+
+    // 6. Retired Cross-Product Catalog (Locked Down Without Deletion)
+    match /ecosystem_products/{appId} {
+      allow read, write: if false;
+    }
+
+    // 7. Retained Legacy Collections (Locked Down Without Deletion)
+    match /gift_codes/{codeId} {
+      allow get: if isValidId(codeId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /verification_requests/{requestId} {
+      allow get: if isValidId(requestId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /admin_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /sub_admins/{adminId} {
+      allow get: if isValidId(adminId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /verification_tokens/{tokenId} {
+      allow read, write: if false;
+    }
+  }
+}

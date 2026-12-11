@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="bbBgGrad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141821" />
+      <stop offset="100%" stop-color="#06070A" />
+    </linearGradient>
+    <linearGradient id="bbSilverGrad" x1="12" y1="10" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F1F5F9" />
+      <stop offset="50%" stop-color="#94A3B8" />
+      <stop offset="100%" stop-color="#CBD5E1" />
+    </linearGradient>
+    <linearGradient id="bbBlueGrad" x1="20" y1="18" x2="44" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#bbBgGrad)" stroke="url(#bbSilverGrad)" stroke-width="1.5" stroke-opacity="0.35" />
+  <path d="M32 13L48 19.5V31.5C48 41.2 41.2 48.9 32 52C22.8 48.9 16 41.2 16 31.5V19.5L32 13Z" stroke="url(#bbSilverGrad)" stroke-width="2.2" stroke-linejoin="round" />
+  <path d="M32 20L42 24V31.2C42 37.6 37.7 42.7 32 45C26.3 42.7 22 37.6 22 31.2V24L32 20Z" fill="url(#bbBlueGrad)" fill-opacity="0.22" stroke="url(#bbBlueGrad)" stroke-width="1.8" stroke-linejoin="round" />
+  <circle cx="32" cy="30" r="3.5" fill="#F1F5F9" />
+  <path d="M26 39.5C27.4 36.8 29.5 35.5 32 35.5C34.5 35.5 36.6 36.8 38 39.5" stroke="#F1F5F9" stroke-width="2.1" stroke-linecap="round" />
+</svg>
