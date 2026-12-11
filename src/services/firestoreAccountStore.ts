@@ -410,7 +410,15 @@ export async function ensureUnifiedUserRecord(
     hydrationPatch.preferredLanguage = validLang;
   }
   if (!data.displayName) hydrationPatch.displayName = safeDisplayName;
-  if (!data.username) {
+  if (
+    data.avatarUrl !== undefined &&
+    data.avatarUrl !== null &&
+    sanitizeHttpsAvatar(String(data.avatarUrl)) !== data.avatarUrl
+  ) {
+    hydrationPatch.avatarUrl = sanitizeHttpsAvatar(String(data.avatarUrl));
+  }
+  const existingUsername = typeof data.username === 'string' ? data.username : '';
+  if (!existingUsername || !validateUsername(existingUsername).valid) {
     reservedHandleForHydration = await findAvailableUsernameForUser(
       uid,
       String(data.displayName || safeDisplayName),
@@ -526,10 +534,17 @@ export async function syncAuthIdentities(firebaseUser: FirebaseUser): Promise<Au
 
   for (const entry of providers) {
     const existing = existingMap.get(entry.provider);
+    const hasValidCreatedAt =
+      existing?.createdAt instanceof Timestamp ||
+      (typeof existing?.createdAt === 'object' &&
+        existing?.createdAt !== null &&
+        'toDate' in existing.createdAt &&
+        typeof (existing.createdAt as { toDate?: unknown }).toDate === 'function');
     if (
       existing &&
       existing.providerUserId === entry.providerUserId &&
-      existing.verifiedEmail === entry.verifiedEmail
+      existing.verifiedEmail === entry.verifiedEmail &&
+      hasValidCreatedAt
     ) {
       continue;
     }
@@ -540,7 +555,7 @@ export async function syncAuthIdentities(firebaseUser: FirebaseUser): Promise<Au
       provider: entry.provider,
       providerUserId: entry.providerUserId,
       verifiedEmail: entry.verifiedEmail,
-      createdAt: existing?.createdAt || serverTimestamp(),
+      createdAt: hasValidCreatedAt ? existing!.createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     hasWrites = true;
@@ -657,7 +672,15 @@ export async function ensureActiveSessionOrThrow(params: {
 
   if (existingSessSnap.exists()) {
     const prev = existingSessSnap.data();
-    if (prev.status && prev.status !== 'Active') {
+    const hasValidCreatedAt =
+      prev.createdAt instanceof Timestamp ||
+      (typeof prev.createdAt === 'object' &&
+        prev.createdAt !== null &&
+        'toDate' in prev.createdAt &&
+        typeof (prev.createdAt as { toDate?: unknown }).toDate === 'function');
+    const hasValidProductId =
+      typeof prev.loginSourceProductId === 'string' && prev.loginSourceProductId.length >= 1;
+    if ((prev.status && prev.status !== 'Active') || !hasValidCreatedAt || !hasValidProductId) {
       const freshId = rotateLocalTelemetrySessionId();
       return ensureActiveSessionOrThrow({
         ...params,

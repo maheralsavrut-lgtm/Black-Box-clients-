@@ -241,11 +241,11 @@ service cloud.firestore {
               'primaryEmail', 'normalizedEmail', 'originalSignupProvider',
               'displayName', 'avatarUrl', 'updatedAt'
             ]) &&
-            (!('uid' in incoming().diff(existing()).affectedKeys()) || !('uid' in existing())) &&
-            (!('generatedAccountId' in incoming().diff(existing()).affectedKeys()) || !('generatedAccountId' in existing())) &&
-            (!('primaryEmail' in incoming().diff(existing()).affectedKeys()) || !('primaryEmail' in existing())) &&
-            (!('normalizedEmail' in incoming().diff(existing()).affectedKeys()) || !('normalizedEmail' in existing())) &&
-            (!('originalSignupProvider' in incoming().diff(existing()).affectedKeys()) || !('originalSignupProvider' in existing()))
+            (!('uid' in incoming().diff(existing()).affectedKeys()) || !('uid' in existing()) || existing().uid == null || existing().uid == '') &&
+            (!('generatedAccountId' in incoming().diff(existing()).affectedKeys()) || !('generatedAccountId' in existing()) || existing().generatedAccountId == null || existing().generatedAccountId == '') &&
+            (!('primaryEmail' in incoming().diff(existing()).affectedKeys()) || !('primaryEmail' in existing()) || existing().primaryEmail == null || existing().primaryEmail == '') &&
+            (!('normalizedEmail' in incoming().diff(existing()).affectedKeys()) || !('normalizedEmail' in existing()) || existing().normalizedEmail == null || existing().normalizedEmail == '') &&
+            (!('originalSignupProvider' in incoming().diff(existing()).affectedKeys()) || !('originalSignupProvider' in existing()) || existing().originalSignupProvider == null || existing().originalSignupProvider == '')
           )
         );
       allow delete: if isValidId(userId) && isOwner(userId);
@@ -258,7 +258,7 @@ service cloud.firestore {
           incoming().createdAt == request.time;
         allow update: if isValidId(userId) && isSupportedProvider(providerId) && isEmailVerified() && isOwner(userId) &&
           isValidAuthIdentity(incoming(), userId, providerId) &&
-          incoming().createdAt == existing().createdAt;
+          (!(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt);
         allow delete: if isValidId(userId) && isSupportedProvider(providerId) && isOwner(userId);
       }
 

@@ -1,7 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   deleteUser,
+  FacebookAuthProvider,
   fetchSignInMethodsForEmail,
+  GithubAuthProvider,
+  GoogleAuthProvider,
   linkWithCredential,
   onAuthStateChanged,
   onIdTokenChanged,
@@ -185,6 +188,23 @@ function formatProviderName(providerId: string): string {
   return providerId;
 }
 
+function extractCredentialFromAuthError(provider: SocialProviderId, err: unknown): AuthCredential | null {
+  try {
+    if (provider === 'facebook') {
+      return FacebookAuthProvider.credentialFromError(err as any) || OAuthProvider.credentialFromError(err as any);
+    }
+    if (provider === 'github') {
+      return GithubAuthProvider.credentialFromError(err as any) || OAuthProvider.credentialFromError(err as any);
+    }
+    if (provider === 'google') {
+      return GoogleAuthProvider.credentialFromError(err as any) || OAuthProvider.credentialFromError(err as any);
+    }
+    return OAuthProvider.credentialFromError(err as any);
+  } catch {
+    return null;
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { locale, setLocale, t } = useI18n();
   const [user, setUser] = useState<UnifiedUser | null>(null);
@@ -230,6 +250,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const mapErrorMessage = useCallback(
     (err: unknown): string => {
+      const isArabic = localeRef.current === 'ar-EG';
+
       if (err instanceof StoreActionError || err instanceof ApiError) {
         if (err.code === 'UNVERIFIED_PROVIDER_EMAIL' || err.code === 'UNVERIFIED_EMAIL') {
           return t.errors.unverifiedEmail;
@@ -238,15 +260,100 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (err.code === 'BROWSER_BLOCKED') return t.errors.browserBlocked;
         if (err.code === 'REAUTH_REQUIRED') return t.errors.reauthRequired;
         if (err.code === 'USERNAME_TAKEN') return t.errors.usernameTaken;
+        if (err.code === 'TOKEN_REVOKED' || err.code === 'UNAUTHENTICATED') {
+          return t.errors.unauthenticated;
+        }
+        if (err.code === 'INVALID_FIREBASE_TOKEN') {
+          return isArabic
+            ? 'تعذر التحقق من جلسة المصادقة في الخادم (INVALID_FIREBASE_TOKEN).'
+            : `${err.message || t.errors.generic} (INVALID_FIREBASE_TOKEN)`;
+        }
+        if (err.code === 'ORIGIN_MISMATCH' || err.code === 'INVALID_ORIGIN') {
+          return isArabic
+            ? `تم حظر الطلب بسبب عدم تطابق النطاق (${err.code}).`
+            : `Request origin blocked (${err.code}).`;
+        }
         return err.message || t.errors.generic;
       }
+
       if (err instanceof Error) {
-        const msg = err.message;
-        if (msg.includes('auth/popup-blocked')) return t.auth.popupBlocked;
-        if (msg.includes('auth/popup-closed-by-user') || msg.includes('auth/cancelled-popup-request')) {
+        const fbCode = String((err as { code?: unknown })?.code || '');
+        const msg = err.message || '';
+        const combined = `${fbCode} ${msg}`.toLowerCase();
+
+        if (combined.includes('auth/popup-blocked')) return t.auth.popupBlocked;
+        if (
+          combined.includes('auth/popup-closed-by-user') ||
+          combined.includes('auth/cancelled-popup-request')
+        ) {
           return t.auth.authCancelled;
         }
-        if (msg.includes('auth/requires-recent-login')) return t.errors.reauthRequired;
+        if (combined.includes('auth/requires-recent-login')) return t.errors.reauthRequired;
+        if (combined.includes('auth/unauthorized-domain')) {
+          return isArabic
+            ? 'هذا النطاق غير مضاف في النطاقات المصرح بها في إعدادات Firebase Authentication (auth/unauthorized-domain).'
+            : 'This domain is not added to Firebase Authorized Domains (auth/unauthorized-domain).';
+        }
+        if (combined.includes('auth/operation-not-allowed')) {
+          return isArabic
+            ? 'مزود تسجيل الدخول هذا غير مفعّل في إعدادات Firebase Authentication (auth/operation-not-allowed).'
+            : 'This sign-in provider is not enabled in Firebase Authentication (auth/operation-not-allowed).';
+        }
+        if (combined.includes('auth/invalid-credential')) {
+          return isArabic
+            ? 'بيانات اعتماد مزود الدخول غير صالحة أو منتهية الصلاحية (auth/invalid-credential).'
+            : 'The provider credential is invalid or expired (auth/invalid-credential).';
+        }
+        if (combined.includes('auth/user-disabled')) {
+          return isArabic
+            ? 'تم تعطيل هذا الحساب في نظام المصادقة (auth/user-disabled).'
+            : 'This account has been disabled (auth/user-disabled).';
+        }
+        if (combined.includes('auth/network-request-failed')) {
+          return isArabic
+            ? 'تعذر الاتصال بخدمة المصادقة. تحقق من الشبكة وحاول مرة أخرى (auth/network-request-failed).'
+            : 'Network error reaching authentication service (auth/network-request-failed).';
+        }
+        if (combined.includes('auth/internal-error')) {
+          return isArabic
+            ? 'حدث خطأ داخلي من مزود المصادقة. تأكد من إعدادات التطبيق في Firebase ووحدة تحكم المزود (auth/internal-error).'
+            : 'Internal authentication provider error. Check Firebase and provider OAuth configuration (auth/internal-error).';
+        }
+
+        if (msg.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(msg) as { error?: string; operationType?: string; path?: string | null };
+            const inner = String(parsed.error || '').toLowerCase();
+            if (inner.includes('permission') || inner.includes('insufficient')) {
+              return isArabic
+                ? `رفضت قاعدة البيانات العملية بسبب صلاحيات Firestore (${parsed.operationType || 'write'}: permission-denied). تأكد من نشر firestore.rules وتوثيق البريد.`
+                : `Database permission denied (${parsed.operationType || 'write'}: permission-denied). Ensure firestore.rules are deployed and email is verified.`;
+            }
+            if (inner.includes('offline') || inner.includes('unavailable')) {
+              return isArabic
+                ? 'تعذر الوصول إلى قاعدة بيانات Firestore حاليًا (firestore: unavailable).'
+                : 'Firestore database is currently unavailable (firestore: unavailable).';
+            }
+            if (parsed.error) {
+              return isArabic
+                ? `حدث خطأ في قاعدة البيانات أثناء المزامنة (${parsed.operationType || 'op'}).`
+                : `Database sync error (${parsed.operationType || 'op'}): ${parsed.error}`;
+            }
+          } catch {
+            // fall through
+          }
+        }
+
+        if (combined.includes('permission-denied') || combined.includes('missing or insufficient permissions')) {
+          return isArabic
+            ? 'رفضت قاعدة بيانات Firestore العملية (permission-denied). تأكد من نشر قواعد firestore.rules المحدثة.'
+            : 'Firestore database permission denied (permission-denied).';
+        }
+
+        if (fbCode && fbCode.startsWith('auth/')) {
+          return `${t.errors.generic} (${fbCode})`;
+        }
+
         return t.errors.generic;
       }
       return t.errors.generic;
@@ -499,9 +606,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (err: unknown) {
         const fbCode = (err as { code?: string })?.code || '';
         if (fbCode === 'auth/account-exists-with-different-credential') {
-          const pendingCred = OAuthProvider.credentialFromError(err as any);
+          const pendingCred = extractCredentialFromAuthError(provider, err);
           const customEmail = String((err as { customData?: { email?: string } })?.customData?.email || '');
-          let hintProviders = 'Google, GitHub, or Facebook';
+          let hintProviders = '';
           if (customEmail) {
             const methods = await fetchSignInMethodsForEmail(auth, customEmail).catch(() => []);
             if (methods.length > 0) {
@@ -516,9 +623,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAtMs: Date.now(),
             };
           }
-          setAuthError(
-            `An account already exists for ${customEmail || 'this email'} using ${hintProviders}. Sign in with your existing provider now to link ${formatProviderName(provider)} automatically.`
-          );
+          const isArabic = localeRef.current === 'ar-EG';
+          if (isArabic) {
+            setAuthError(
+              hintProviders
+                ? `يوجد حساب مسجل مسبقاً للبريد (${customEmail || 'هذا البريد'}) عبر ${hintProviders}. سجّل الدخول بالمزود الأصلي أولاً ليتم ربط ${formatProviderName(provider)} تلقائياً.`
+                : `يوجد حساب مسجل مسبقاً بنفس البريد عبر مزود آخر (مثل Google أو GitHub). سجّل الدخول بالمزود الأصلي أولاً ليتم ربط ${formatProviderName(provider)} تلقائياً.`
+            );
+          } else {
+            setAuthError(
+              hintProviders
+                ? `An account already exists for ${customEmail || 'this email'} using ${hintProviders}. Sign in with your existing provider first to link ${formatProviderName(provider)} automatically.`
+                : `An account already exists for this email using another provider (such as Google or GitHub). Sign in with your existing provider first to link ${formatProviderName(provider)} automatically.`
+            );
+          }
           return false;
         }
 

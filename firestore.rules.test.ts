@@ -74,6 +74,8 @@ describe('Validation Helpers & Firestore Security Rules Invariants', () => {
     expect(rules).toContain('allow list: if false;');
     expect(rules).toContain("!next.diff(prev).affectedKeys().hasAny([");
     expect(rules).toContain("'role', 'permissions', 'balance'");
+    expect(rules).toContain("existing().uid == null || existing().uid == ''");
+    expect(rules).toContain('!(existing().createdAt is timestamp)');
     expect(rules).toContain('match /gift_codes/{codeId}');
     expect(rules).toContain('match /verification_requests/{requestId}');
     expect(rules).toContain('match /admin_logs/{logId}');

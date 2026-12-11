@@ -29,6 +29,35 @@ function getFirebaseAdminApp(): App {
   return initializeApp(projectId ? { projectId } : undefined);
 }
 
+export function isAdminIamUnavailableError(err: unknown): boolean {
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  const message = String((err as { message?: string })?.message || '').toLowerCase();
+
+  if (
+    code.includes('id-token-revoked') ||
+    code.includes('id-token-expired') ||
+    code.includes('user-disabled') ||
+    code.includes('argument-error') ||
+    code.includes('invalid-id-token')
+  ) {
+    return false;
+  }
+
+  return (
+    code.includes('insufficient-permission') ||
+    code.includes('permission-denied') ||
+    code.includes('app/invalid-credential') ||
+    (code.includes('auth/internal-error') &&
+      (message.includes('permission_denied') ||
+        message.includes('service_disabled') ||
+        message.includes('accessnotconfigured') ||
+        message.includes('identitytoolkit') ||
+        message.includes('credential') ||
+        message.includes('access token'))) ||
+    message.includes('could not load the default credentials')
+  );
+}
+
 export async function verifyFirebaseIdToken(idToken: string): Promise<DecodedIdToken> {
   if (!idToken || typeof idToken !== 'string') {
     throw new Error('Missing Firebase ID token.');
@@ -37,12 +66,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<DecodedIdT
   try {
     return await auth.verifyIdToken(idToken, true);
   } catch (err: unknown) {
-    const code = String((err as { code?: string })?.code || '');
-    if (
-      code.includes('insufficient-permission') ||
-      code.includes('permission-denied') ||
-      code.includes('app/invalid-credential')
-    ) {
+    if (isAdminIamUnavailableError(err)) {
       return auth.verifyIdToken(idToken, false);
     }
     throw err;
@@ -61,12 +85,7 @@ export async function revokeUserRefreshTokens(uid: string): Promise<{
     await getAuth(app).revokeRefreshTokens(uid);
     return { revoked: true };
   } catch (err: unknown) {
-    const code = (err as { code?: string })?.code || '';
-    if (
-      String(code).includes('insufficient-permission') ||
-      String(code).includes('permission-denied') ||
-      String(code).includes('app/invalid-credential')
-    ) {
+    if (isAdminIamUnavailableError(err)) {
       return { revoked: false, reason: 'ADMIN_IAM_UNAVAILABLE' };
     }
     return { revoked: false, reason: 'REVOKE_FAILED' };

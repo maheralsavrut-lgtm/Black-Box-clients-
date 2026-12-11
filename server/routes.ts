@@ -82,7 +82,9 @@ export function createApiRouter(deps: RouteDependencies = {}) {
 
       req.firebaseAuth = decoded;
       return next();
-    } catch {
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || 'unknown';
+      console.warn(`[auth] verifyIdToken failed (${code})`);
       return res.status(401).json({
         code: 'INVALID_FIREBASE_TOKEN',
         message: 'Firebase ID token verification failed or token expired.',

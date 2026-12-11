@@ -11,6 +11,7 @@ import {
   sanitizeAvatarUrl,
   verifyAllowedApiOrigin,
 } from '../security';
+import { isAdminIamUnavailableError } from '../firebaseAdmin';
 import { extractClientIp, parseUserAgentDetails } from '../uaParser';
 
 function createTestServer(router: express.Router): Promise<{
@@ -140,6 +141,19 @@ describe('Firebase Auth Security Helpers & Telemetry', () => {
     expect(mac.osName).toBe('macOS');
     expect(mac.browserName).toBe('Google Chrome');
     expect(mac.browserMajor).toBe('131');
+  });
+
+  it('classifies auth/internal-error PERMISSION_DENIED/SERVICE_DISABLED as IAM unavailable while rejecting real revocation/expiry errors', () => {
+    expect(
+      isAdminIamUnavailableError({
+        code: 'auth/internal-error',
+        message: 'Identity Toolkit API has not been used in project 123... status PERMISSION_DENIED SERVICE_DISABLED',
+      })
+    ).toBe(true);
+    expect(isAdminIamUnavailableError({ code: 'app/invalid-credential', message: 'no creds' })).toBe(true);
+    expect(isAdminIamUnavailableError({ code: 'auth/id-token-revoked', message: 'revoked' })).toBe(false);
+    expect(isAdminIamUnavailableError({ code: 'auth/id-token-expired', message: 'expired' })).toBe(false);
+    expect(isAdminIamUnavailableError({ code: 'auth/user-disabled', message: 'disabled' })).toBe(false);
   });
 });
 

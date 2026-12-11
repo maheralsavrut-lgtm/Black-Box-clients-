@@ -37,7 +37,7 @@ async function startServer() {
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com data:",
         "img-src 'self' data: https:",
-        "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://accounts.google.com https://graph.facebook.com https://api.github.com",
+        "connect-src 'self' https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://accounts.google.com https://graph.facebook.com https://api.github.com",
         "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://www.facebook.com https://github.com",
         "frame-ancestors 'none'",
         "form-action 'self'",
