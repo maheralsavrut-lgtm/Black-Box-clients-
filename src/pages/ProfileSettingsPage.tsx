@@ -4,10 +4,11 @@ import { ArrowUpRight, CheckCircle2, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { isValidDisplayName } from '../services/validation';
+import { formatAppErrorMessage } from '../services/errorFormat';
 
 export const ProfileSettingsPage: React.FC = () => {
   const { user, updateProfile } = useAuth();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState(false);
@@ -34,8 +35,8 @@ export const ProfileSettingsPage: React.FC = () => {
         preferredLanguage: user.preferredLanguage,
       });
       setSuccess(true);
-    } catch (err: any) {
-      setError(err?.message || t.errors.generic);
+    } catch (err: unknown) {
+      setError(formatAppErrorMessage(err, t, locale));
     } finally {
       setSaving(false);
     }

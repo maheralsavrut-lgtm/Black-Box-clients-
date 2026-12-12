@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -13,7 +14,13 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  db,
+  handleFirestoreError,
+  isTrustedSocialAccountVerified,
+  OperationType,
+  resolveVerifiedAccountEmail,
+} from '../lib/firebase';
 import { isSupportedLocale } from '../i18n';
 import type { SupportedLocale } from '../i18n/types';
 import type {
@@ -134,7 +141,7 @@ export function detectFirebaseProviders(firebaseUser: FirebaseUser): Array<{
   providerUserId: string;
   verifiedEmail: string;
 }> {
-  const primaryEmail = (firebaseUser.email || '').trim().toLowerCase();
+  const primaryEmail = resolveVerifiedAccountEmail(firebaseUser) || '';
   const seen = new Set<SocialProviderId>();
   const out: Array<{ provider: SocialProviderId; providerUserId: string; verifiedEmail: string }> = [];
 
@@ -310,7 +317,12 @@ export async function ensureUnifiedUserRecord(
   preferredProvider: SocialProviderId,
   preferredLanguage: SupportedLocale
 ): Promise<UnifiedUser> {
-  if (!firebaseUser.email || !firebaseUser.emailVerified) {
+  if (!isTrustedSocialAccountVerified(firebaseUser, preferredProvider)) {
+    throw new StoreActionError('Verified email address is required.', 403, 'UNVERIFIED_PROVIDER_EMAIL');
+  }
+
+  const resolvedEmail = resolveVerifiedAccountEmail(firebaseUser);
+  if (!resolvedEmail) {
     throw new StoreActionError('Verified email address is required.', 403, 'UNVERIFIED_PROVIDER_EMAIL');
   }
 
@@ -324,7 +336,7 @@ export async function ensureUnifiedUserRecord(
     handleFirestoreError(err, OperationType.GET, `users/${uid}`);
   }
 
-  const rawEmail = firebaseUser.email.trim().toLowerCase();
+  const rawEmail = resolvedEmail;
   let canonicalEmail = rawEmail;
   try {
     canonicalEmail = normalizeCanonicalEmail(rawEmail);
@@ -409,7 +421,9 @@ export async function ensureUnifiedUserRecord(
   if (!data.preferredLanguage || !isSupportedLocale(String(data.preferredLanguage))) {
     hydrationPatch.preferredLanguage = validLang;
   }
-  if (!data.displayName) hydrationPatch.displayName = safeDisplayName;
+  if (!data.displayName || !isValidDisplayName(String(data.displayName))) {
+    hydrationPatch.displayName = safeDisplayName;
+  }
   if (
     data.avatarUrl !== undefined &&
     data.avatarUrl !== null &&
@@ -486,7 +500,8 @@ export async function ensureUnifiedUserRecord(
     id: uid,
     primaryEmail: String(merged.primaryEmail || rawEmail),
     normalizedEmail: String(merged.normalizedEmail || canonicalEmail),
-    originalSignupProvider: (merged.originalSignupProvider as SocialProviderId) || preferredProvider,
+    originalSignupProvider:
+      mapFirebaseProviderId(String(merged.originalSignupProvider || '')) || preferredProvider,
     displayName: String(merged.displayName || safeDisplayName),
     avatarUrl: (merged.avatarUrl as string | null) ?? safeAvatar,
     username: activeUsername,
@@ -507,7 +522,7 @@ export async function syncAuthIdentities(firebaseUser: FirebaseUser): Promise<Au
 
   let existingSnap;
   try {
-    existingSnap = await getDocs(colRef);
+    existingSnap = await getDocs(query(colRef, limit(20)));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, `users/${uid}/auth_identities`);
   }
@@ -628,7 +643,9 @@ export async function ensureActiveSessionOrThrow(params: {
   const restrictionsRef = collection(db, 'users', uid, 'restrictions');
   let activeRestrictionsSnap;
   try {
-    activeRestrictionsSnap = await getDocs(query(restrictionsRef, where('active', '==', true)));
+    activeRestrictionsSnap = await getDocs(
+      query(restrictionsRef, where('active', '==', true), limit(50))
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, `users/${uid}/restrictions`);
   }
@@ -667,7 +684,7 @@ export async function ensureActiveSessionOrThrow(params: {
     : null;
 
   const providerIdentity =
-    (firebaseUser.email || firebaseUser.providerData[0]?.email || firebaseUser.uid).slice(0, 254);
+    (resolveVerifiedAccountEmail(firebaseUser) || firebaseUser.uid).slice(0, 254);
   const nowIso = new Date().toISOString();
 
   if (existingSessSnap.exists()) {
@@ -829,7 +846,8 @@ export function subscribeToSessionSecurity(
 
   const restrictionsQuery = query(
     collection(db, 'users', uid, 'restrictions'),
-    where('active', '==', true)
+    where('active', '==', true),
+    limit(50)
   );
   const unsubRestrictions = onSnapshot(restrictionsQuery, (snap) => {
     for (const d of snap.docs) {
@@ -983,6 +1001,32 @@ export async function changeUserUsernameAtomic(
   };
 }
 
+function parseEpochMs(value: unknown): number | null {
+  if (!value) return null;
+  if (value instanceof Timestamp) return value.toMillis();
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toMillis' in value &&
+    typeof (value as { toMillis?: unknown }).toMillis === 'function'
+  ) {
+    return (value as { toMillis: () => number }).toMillis();
+  }
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as { toDate?: unknown }).toDate === 'function'
+  ) {
+    return (value as { toDate: () => Date }).toDate().getTime();
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
 export async function fetchUserSessions(
   uid: string,
   currentSessionId: string
@@ -990,13 +1034,80 @@ export async function fetchUserSessions(
   let sessSnap;
   try {
     sessSnap = await getDocs(
-      query(collection(db, 'users', uid, 'sessions'), orderBy('lastActiveAt', 'desc'))
+      query(collection(db, 'users', uid, 'sessions'), orderBy('lastActiveAt', 'desc'), limit(50))
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, `users/${uid}/sessions`);
   }
 
-  return sessSnap.docs.map((d) => mapSessionDoc(d.data(), currentSessionId));
+  const nowMs = Date.now();
+  const expiredCandidates: Array<{ id: string; expMs: number; provider: string }> = [];
+
+  for (const d of sessSnap.docs) {
+    const data = d.data();
+    const expMs = parseEpochMs(data.expiresAt);
+    const hasValidCreatedAt = parseEpochMs(data.createdAt) !== null;
+    const hasValidProductId =
+      typeof data.loginSourceProductId === 'string' && data.loginSourceProductId.length >= 1;
+    if (
+      data.status === 'Active' &&
+      d.id !== currentSessionId &&
+      expMs !== null &&
+      expMs <= nowMs &&
+      hasValidCreatedAt &&
+      hasValidProductId
+    ) {
+      expiredCandidates.push({
+        id: d.id,
+        expMs,
+        provider: String(data.provider || ''),
+      });
+    }
+  }
+
+  const sweptIds = new Set<string>();
+  if (expiredCandidates.length > 0) {
+    try {
+      const batch = writeBatch(db);
+      for (const item of expiredCandidates) {
+        batch.update(doc(db, 'users', uid, 'sessions', item.id), {
+          status: 'Expired',
+          endReason: 'session_expired',
+          endedAt: Timestamp.fromMillis(item.expMs),
+          lastActiveAt: serverTimestamp(),
+        });
+        sweptIds.add(item.id);
+      }
+      await batch.commit();
+      for (const item of expiredCandidates) {
+        await appendAuditLog(uid, 'SESSION_EXPIRED', {
+          sessionId: item.id,
+          provider: item.provider || null,
+        });
+      }
+    } catch {
+      // If a legacy document cannot satisfy strict rules, fall back cleanly without breaking the list
+    }
+  }
+
+  return sessSnap.docs.map((d) => {
+    const raw = d.data();
+    const expMs = parseEpochMs(raw.expiresAt);
+    const isLocallyExpired =
+      raw.status === 'Active' && d.id !== currentSessionId && expMs !== null && expMs <= nowMs;
+    if (sweptIds.has(d.id) || isLocallyExpired) {
+      return mapSessionDoc(
+        {
+          ...raw,
+          status: 'Expired',
+          endReason: raw.endReason || 'session_expired',
+          endedAt: raw.endedAt || (expMs ? new Date(expMs).toISOString() : new Date().toISOString()),
+        },
+        currentSessionId
+      );
+    }
+    return mapSessionDoc(raw, currentSessionId);
+  });
 }
 
 export async function fetchUserSessionDetails(
@@ -1047,7 +1158,7 @@ export async function logoutAllUserSessionsInFirestore(
   currentSessionId: string
 ): Promise<void> {
   const sessSnap = await getDocs(
-    query(collection(db, 'users', uid, 'sessions'), where('status', '==', 'Active'))
+    query(collection(db, 'users', uid, 'sessions'), where('status', '==', 'Active'), limit(100))
   );
 
   if (!sessSnap.empty) {
@@ -1091,7 +1202,7 @@ export async function blockSessionTarget(
 
   const restrictionId = `rst_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const activeSessionsSnap = await getDocs(
-    query(collection(db, 'users', uid, 'sessions'), where('status', '==', 'Active'))
+    query(collection(db, 'users', uid, 'sessions'), where('status', '==', 'Active'), limit(100))
   );
 
   const batch = writeBatch(db);
@@ -1149,7 +1260,7 @@ export async function blockSessionTarget(
 export async function fetchUserRestrictions(uid: string): Promise<SecurityRestrictionRecord[]> {
   try {
     const snap = await getDocs(
-      query(collection(db, 'users', uid, 'restrictions'), orderBy('createdAt', 'desc'))
+      query(collection(db, 'users', uid, 'restrictions'), orderBy('createdAt', 'desc'), limit(50))
     );
     return snap.docs.map((d) => mapRestrictionDoc(d.id, d.data()));
   } catch (err) {
@@ -1175,9 +1286,9 @@ export async function liftUserRestriction(uid: string, restrictionId: string): P
 export async function fetchUserAuditLogs(uid: string): Promise<AuditLogRecord[]> {
   try {
     const snap = await getDocs(
-      query(collection(db, 'users', uid, 'audit_logs'), orderBy('createdAt', 'desc'))
+      query(collection(db, 'users', uid, 'audit_logs'), orderBy('createdAt', 'desc'), limit(50))
     );
-    return snap.docs.slice(0, 50).map((d) => {
+    return snap.docs.map((d) => {
       const data = d.data();
       return {
         id: d.id,
@@ -1203,40 +1314,53 @@ export async function deleteUserFirestoreGraph(uid: string, activeUsername: stri
     'audit_logs',
   ];
 
-  const refMap = new Map<string, ReturnType<typeof doc>>();
-  const addRef = (ref: ReturnType<typeof doc>) => {
-    refMap.set(ref.path, ref);
-  };
+  const handleSet = new Set<string>();
+  if (activeUsername) {
+    const clean = normalizeUsername(activeUsername);
+    if (clean) handleSet.add(clean);
+  }
 
   for (const sub of subcollections) {
-    const snap = await getDocs(collection(db, 'users', uid, sub));
-    for (const d of snap.docs) {
-      if (sub === 'audit_logs') {
-        const prev = d.data()?.details?.previousUsername;
-        if (typeof prev === 'string' && prev) {
-          const prevCheck = validateUsername(prev);
-          if (prevCheck.valid) {
-            addRef(doc(db, 'public_profiles', prevCheck.normalized));
-            addRef(doc(db, 'reserved_usernames', prevCheck.normalized));
+    while (true) {
+      const snap = await getDocs(query(collection(db, 'users', uid, sub), limit(200)));
+      if (snap.empty) break;
+
+      const batch = writeBatch(db);
+      for (const d of snap.docs) {
+        if (sub === 'audit_logs') {
+          const prev = d.data()?.details?.previousUsername;
+          if (typeof prev === 'string' && prev) {
+            const prevCheck = validateUsername(prev);
+            if (prevCheck.valid) {
+              handleSet.add(prevCheck.normalized);
+            }
           }
         }
+        batch.delete(d.ref);
       }
-      addRef(d.ref);
+
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${uid}/${sub}`);
+      }
+
+      if (snap.size < 200) break;
     }
   }
 
-  if (activeUsername) {
-    const clean = normalizeUsername(activeUsername);
-    addRef(doc(db, 'public_profiles', clean));
-    addRef(doc(db, 'reserved_usernames', clean));
+  const finalRefs: Array<ReturnType<typeof doc>> = [];
+  for (const handle of handleSet) {
+    // Delete public_profiles before reserved_usernames so security rules can verify ownership
+    finalRefs.push(doc(db, 'public_profiles', handle));
+    finalRefs.push(doc(db, 'reserved_usernames', handle));
   }
-  addRef(doc(db, 'users', uid));
+  finalRefs.push(doc(db, 'users', uid));
 
-  const refsToDelete = Array.from(refMap.values());
   const CHUNK_SIZE = 400;
-  for (let i = 0; i < refsToDelete.length; i += CHUNK_SIZE) {
+  for (let i = 0; i < finalRefs.length; i += CHUNK_SIZE) {
     const batch = writeBatch(db);
-    for (const ref of refsToDelete.slice(i, i + CHUNK_SIZE)) {
+    for (const ref of finalRefs.slice(i, i + CHUNK_SIZE)) {
       batch.delete(ref);
     }
     try {

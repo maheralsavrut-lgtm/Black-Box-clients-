@@ -22,6 +22,17 @@ export interface RouteDependencies {
   revocationRegistry?: RevocationRegistry;
 }
 
+const TRUSTED_SOCIAL_EMAIL_PROVIDERS = new Set(['facebook.com', 'github.com']);
+
+export function hasVerifiedSocialEmail(decoded: Partial<DecodedIdToken> | null | undefined): boolean {
+  if (!decoded) return false;
+  const email = typeof decoded.email === 'string' ? decoded.email.trim() : '';
+  if (email.length < 3 || !email.includes('@')) return false;
+  if (decoded.email_verified === true) return true;
+  const signInProvider = decoded.firebase?.sign_in_provider;
+  return typeof signInProvider === 'string' && TRUSTED_SOCIAL_EMAIL_PROVIDERS.has(signInProvider);
+}
+
 export function createApiRouter(deps: RouteDependencies = {}) {
   const router = express.Router();
   const verifyFn = deps.verifyIdToken || verifyFirebaseIdToken;
@@ -65,7 +76,7 @@ export function createApiRouter(deps: RouteDependencies = {}) {
         });
       }
 
-      if (!decoded.email || decoded.email_verified !== true) {
+      if (!hasVerifiedSocialEmail(decoded)) {
         return res.status(403).json({
           code: 'UNVERIFIED_EMAIL',
           message: 'A verified email address is required.',

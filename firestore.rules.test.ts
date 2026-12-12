@@ -62,6 +62,7 @@ describe('Validation Helpers & Firestore Security Rules Invariants', () => {
     expect(rules).toContain("rules_version = '2';");
     expect(rules).toContain('match /{document=**} {\n      allow read, write: if false;\n    }');
     expect(rules).toContain('request.auth.token.email_verified == true');
+    expect(rules).toContain("request.auth.token.firebase.sign_in_provider in ['facebook.com', 'github.com']");
     expect(rules).toContain('match /users/{userId}');
     expect(rules).toContain('match /auth_identities/{providerId}');
     expect(rules).toContain('match /sessions/{sessionId}');
@@ -80,6 +81,11 @@ describe('Validation Helpers & Firestore Security Rules Invariants', () => {
     expect(rules).toContain('match /verification_requests/{requestId}');
     expect(rules).toContain('match /admin_logs/{logId}');
     expect(rules).toContain('match /verification_tokens/{tokenId}');
+
+    const storeSrc = fs.readFileSync(path.join(process.cwd(), 'src/services/firestoreAccountStore.ts'), 'utf8');
+    expect(storeSrc).toContain("endReason: 'session_expired'");
+    expect(storeSrc).toContain('SESSION_EXPIRED');
+    expect(storeSrc).toContain('limit(50)');
   });
 
   it('verifies firebase-blueprint.json models UID-anchored Firebase collections and retained legacy collections without custom OAuth token tables', () => {

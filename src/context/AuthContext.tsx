@@ -15,7 +15,15 @@ import {
   type AuthCredential,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { auth, facebookProvider, githubProvider, googleProvider } from '../lib/firebase';
+import {
+  auth,
+  facebookProvider,
+  githubProvider,
+  googleProvider,
+  isTrustedSocialAccountVerified,
+  resolveVerifiedAccountEmail,
+} from '../lib/firebase';
+import { formatAppErrorMessage } from '../services/errorFormat';
 import type { SupportedLocale } from '../i18n/types';
 import { useI18n } from './I18nContext';
 import { isSupportedLocale } from '../i18n';
@@ -249,115 +257,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const mapErrorMessage = useCallback(
-    (err: unknown): string => {
-      const isArabic = localeRef.current === 'ar-EG';
-
-      if (err instanceof StoreActionError || err instanceof ApiError) {
-        if (err.code === 'UNVERIFIED_PROVIDER_EMAIL' || err.code === 'UNVERIFIED_EMAIL') {
-          return t.errors.unverifiedEmail;
-        }
-        if (err.code === 'DEVICE_BLOCKED') return t.errors.deviceBlocked;
-        if (err.code === 'BROWSER_BLOCKED') return t.errors.browserBlocked;
-        if (err.code === 'REAUTH_REQUIRED') return t.errors.reauthRequired;
-        if (err.code === 'USERNAME_TAKEN') return t.errors.usernameTaken;
-        if (err.code === 'TOKEN_REVOKED' || err.code === 'UNAUTHENTICATED') {
-          return t.errors.unauthenticated;
-        }
-        if (err.code === 'INVALID_FIREBASE_TOKEN') {
-          return isArabic
-            ? 'تعذر التحقق من جلسة المصادقة في الخادم (INVALID_FIREBASE_TOKEN).'
-            : `${err.message || t.errors.generic} (INVALID_FIREBASE_TOKEN)`;
-        }
-        if (err.code === 'ORIGIN_MISMATCH' || err.code === 'INVALID_ORIGIN') {
-          return isArabic
-            ? `تم حظر الطلب بسبب عدم تطابق النطاق (${err.code}).`
-            : `Request origin blocked (${err.code}).`;
-        }
-        return err.message || t.errors.generic;
-      }
-
-      if (err instanceof Error) {
-        const fbCode = String((err as { code?: unknown })?.code || '');
-        const msg = err.message || '';
-        const combined = `${fbCode} ${msg}`.toLowerCase();
-
-        if (combined.includes('auth/popup-blocked')) return t.auth.popupBlocked;
-        if (
-          combined.includes('auth/popup-closed-by-user') ||
-          combined.includes('auth/cancelled-popup-request')
-        ) {
-          return t.auth.authCancelled;
-        }
-        if (combined.includes('auth/requires-recent-login')) return t.errors.reauthRequired;
-        if (combined.includes('auth/unauthorized-domain')) {
-          return isArabic
-            ? 'هذا النطاق غير مضاف في النطاقات المصرح بها في إعدادات Firebase Authentication (auth/unauthorized-domain).'
-            : 'This domain is not added to Firebase Authorized Domains (auth/unauthorized-domain).';
-        }
-        if (combined.includes('auth/operation-not-allowed')) {
-          return isArabic
-            ? 'مزود تسجيل الدخول هذا غير مفعّل في إعدادات Firebase Authentication (auth/operation-not-allowed).'
-            : 'This sign-in provider is not enabled in Firebase Authentication (auth/operation-not-allowed).';
-        }
-        if (combined.includes('auth/invalid-credential')) {
-          return isArabic
-            ? 'بيانات اعتماد مزود الدخول غير صالحة أو منتهية الصلاحية (auth/invalid-credential).'
-            : 'The provider credential is invalid or expired (auth/invalid-credential).';
-        }
-        if (combined.includes('auth/user-disabled')) {
-          return isArabic
-            ? 'تم تعطيل هذا الحساب في نظام المصادقة (auth/user-disabled).'
-            : 'This account has been disabled (auth/user-disabled).';
-        }
-        if (combined.includes('auth/network-request-failed')) {
-          return isArabic
-            ? 'تعذر الاتصال بخدمة المصادقة. تحقق من الشبكة وحاول مرة أخرى (auth/network-request-failed).'
-            : 'Network error reaching authentication service (auth/network-request-failed).';
-        }
-        if (combined.includes('auth/internal-error')) {
-          return isArabic
-            ? 'حدث خطأ داخلي من مزود المصادقة. تأكد من إعدادات التطبيق في Firebase ووحدة تحكم المزود (auth/internal-error).'
-            : 'Internal authentication provider error. Check Firebase and provider OAuth configuration (auth/internal-error).';
-        }
-
-        if (msg.trim().startsWith('{')) {
-          try {
-            const parsed = JSON.parse(msg) as { error?: string; operationType?: string; path?: string | null };
-            const inner = String(parsed.error || '').toLowerCase();
-            if (inner.includes('permission') || inner.includes('insufficient')) {
-              return isArabic
-                ? `رفضت قاعدة البيانات العملية بسبب صلاحيات Firestore (${parsed.operationType || 'write'}: permission-denied). تأكد من نشر firestore.rules وتوثيق البريد.`
-                : `Database permission denied (${parsed.operationType || 'write'}: permission-denied). Ensure firestore.rules are deployed and email is verified.`;
-            }
-            if (inner.includes('offline') || inner.includes('unavailable')) {
-              return isArabic
-                ? 'تعذر الوصول إلى قاعدة بيانات Firestore حاليًا (firestore: unavailable).'
-                : 'Firestore database is currently unavailable (firestore: unavailable).';
-            }
-            if (parsed.error) {
-              return isArabic
-                ? `حدث خطأ في قاعدة البيانات أثناء المزامنة (${parsed.operationType || 'op'}).`
-                : `Database sync error (${parsed.operationType || 'op'}): ${parsed.error}`;
-            }
-          } catch {
-            // fall through
-          }
-        }
-
-        if (combined.includes('permission-denied') || combined.includes('missing or insufficient permissions')) {
-          return isArabic
-            ? 'رفضت قاعدة بيانات Firestore العملية (permission-denied). تأكد من نشر قواعد firestore.rules المحدثة.'
-            : 'Firestore database permission denied (permission-denied).';
-        }
-
-        if (fbCode && fbCode.startsWith('auth/')) {
-          return `${t.errors.generic} (${fbCode})`;
-        }
-
-        return t.errors.generic;
-      }
-      return t.errors.generic;
-    },
+    (err: unknown): string => formatAppErrorMessage(err, t, localeRef.current),
     [t]
   );
 
@@ -405,7 +305,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       firebaseUser: FirebaseUser,
       options: { forceTokenRefresh?: boolean; markReauth?: boolean; preferredProvider?: SocialProviderId } = {}
     ): Promise<boolean> => {
-      if (!firebaseUser.email || !firebaseUser.emailVerified) {
+      if (!isTrustedSocialAccountVerified(firebaseUser, options.preferredProvider)) {
         throw new StoreActionError(
           'Your social provider did not return a verified email address.',
           403,
@@ -564,7 +464,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const cred = await signInWithPopup(auth, getProviderInstance(provider));
 
-        if (!cred.user.email || !cred.user.emailVerified) {
+        if (!isTrustedSocialAccountVerified(cred.user, provider)) {
           pendingLinkRef.current = null;
           await signOut(auth).catch(() => undefined);
           throw new StoreActionError(
@@ -579,9 +479,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const pending = pendingLinkRef.current;
           pendingLinkRef.current = null;
           const isFresh = Date.now() - pending.createdAtMs <= 5 * 60 * 1000;
-          const signedEmail = cred.user.email.trim().toLowerCase();
+          const signedEmail = resolveVerifiedAccountEmail(cred.user) || '';
           let matchesEmail = false;
-          if (isFresh) {
+          if (isFresh && signedEmail) {
             try {
               matchesEmail =
                 normalizeCanonicalEmail(signedEmail) === normalizeCanonicalEmail(pending.email);
@@ -793,7 +693,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const tokenRes = await fbUser.getIdTokenResult();
       const authTimeMs = Date.parse(tokenRes.authTime || '');
-      if (!authTimeMs || Date.now() - authTimeMs > 10 * 60 * 1000) {
+      if (!authTimeMs || Date.now() - authTimeMs > 15 * 60 * 1000) {
         throw new ApiError('Recent re-authentication required.', 403, 'REAUTH_REQUIRED');
       }
 

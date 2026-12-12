@@ -20,6 +20,7 @@ import {
   type SecurityRestrictionRecord,
 } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
+import { formatAppErrorMessage } from '../services/errorFormat';
 
 const DeviceIcon: React.FC<{ deviceType?: string; className?: string }> = ({
   deviceType,
@@ -69,11 +70,11 @@ export const SessionsSettingsPage: React.FC = () => {
       setRestrictions(rstList);
       setAuditLogs(logList);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t.errors.generic);
+      setError(formatAppErrorMessage(err, t, locale));
     } finally {
       setLoading(false);
     }
-  }, [fetchAuditLogs, fetchRestrictions, fetchSessions, t.errors.generic]);
+  }, [fetchAuditLogs, fetchRestrictions, fetchSessions, locale, t]);
 
   useEffect(() => {
     void loadAll();
@@ -126,7 +127,7 @@ export const SessionsSettingsPage: React.FC = () => {
       }
       await loadAll();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t.errors.generic);
+      setError(formatAppErrorMessage(err, t, locale));
     } finally {
       setBusyKey(null);
     }

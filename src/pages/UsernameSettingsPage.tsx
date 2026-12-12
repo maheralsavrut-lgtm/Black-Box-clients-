@@ -4,10 +4,11 @@ import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { UsernamePicker } from '../components/UsernamePicker';
 import { buildPublicProfileUrl, generateUsernameSuggestions, normalizeUsername } from '../services/validation';
+import { formatAppErrorMessage } from '../services/errorFormat';
 
 export const UsernameSettingsPage: React.FC = () => {
   const { user, changeUsername } = useAuth();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [candidate, setCandidate] = useState('');
   const [isCandidateValid, setIsCandidateValid] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -45,9 +46,9 @@ export const UsernameSettingsPage: React.FC = () => {
       setIsCandidateValid(false);
       setConfirmOpen(false);
       setSuccess(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setConfirmOpen(false);
-      setError(err?.code === 'USERNAME_TAKEN' ? t.errors.usernameTaken : err?.message || t.errors.generic);
+      setError(formatAppErrorMessage(err, t, locale));
     } finally {
       setSaving(false);
     }

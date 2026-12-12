@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import http from 'http';
 import type { DecodedIdToken } from 'firebase-admin/auth';
-import { createApiRouter } from '../routes';
+import type { User as FirebaseUser } from 'firebase/auth';
+import { createApiRouter, hasVerifiedSocialEmail } from '../routes';
 import {
   createRateLimiter,
   createRevocationRegistry,
@@ -13,6 +14,10 @@ import {
 } from '../security';
 import { isAdminIamUnavailableError } from '../firebaseAdmin';
 import { extractClientIp, parseUserAgentDetails } from '../uaParser';
+import { isTrustedSocialAccountVerified, resolveVerifiedAccountEmail } from '../../src/lib/firebase';
+import { formatAppErrorMessage } from '../../src/services/errorFormat';
+import { arEG } from '../../src/i18n/locales/ar-EG';
+import { enUS } from '../../src/i18n/locales/en-US';
 
 function createTestServer(router: express.Router): Promise<{
   baseUrl: string;
@@ -155,6 +160,95 @@ describe('Firebase Auth Security Helpers & Telemetry', () => {
     expect(isAdminIamUnavailableError({ code: 'auth/id-token-expired', message: 'expired' })).toBe(false);
     expect(isAdminIamUnavailableError({ code: 'auth/user-disabled', message: 'disabled' })).toBe(false);
   });
+
+  it('allows Facebook and GitHub OAuth emails even when email_verified is false while blocking unverified Google/password or missing emails', () => {
+    expect(
+      hasVerifiedSocialEmail(
+        makeFakeDecodedToken({
+          email: 'fbuser@example.com',
+          email_verified: false,
+          firebase: { identities: { 'facebook.com': ['fb1'] }, sign_in_provider: 'facebook.com' },
+        })
+      )
+    ).toBe(true);
+
+    expect(
+      hasVerifiedSocialEmail(
+        makeFakeDecodedToken({
+          email: 'ghuser@example.com',
+          email_verified: false,
+          firebase: { identities: { 'github.com': ['gh1'] }, sign_in_provider: 'github.com' },
+        })
+      )
+    ).toBe(true);
+
+    expect(
+      hasVerifiedSocialEmail(
+        makeFakeDecodedToken({
+          email: undefined,
+          email_verified: false,
+          firebase: { identities: { 'facebook.com': ['fb2'] }, sign_in_provider: 'facebook.com' },
+        })
+      )
+    ).toBe(false);
+
+    expect(
+      hasVerifiedSocialEmail(
+        makeFakeDecodedToken({
+          email: 'unverified@example.com',
+          email_verified: false,
+          firebase: { identities: { 'google.com': ['g1'] }, sign_in_provider: 'google.com' },
+        })
+      )
+    ).toBe(false);
+
+    const fbClientUser = {
+      uid: 'fb_uid',
+      email: 'fb@example.com',
+      emailVerified: false,
+      isAnonymous: false,
+      providerData: [{ providerId: 'facebook.com', email: 'fb@example.com' }],
+    } as unknown as FirebaseUser;
+    expect(isTrustedSocialAccountVerified(fbClientUser, 'facebook')).toBe(true);
+    expect(resolveVerifiedAccountEmail(fbClientUser)).toBe('fb@example.com');
+
+    const fbNoEmailClientUser = {
+      uid: 'fb_no_email',
+      email: null,
+      emailVerified: false,
+      isAnonymous: false,
+      providerData: [{ providerId: 'facebook.com', email: null }],
+    } as unknown as FirebaseUser;
+    expect(isTrustedSocialAccountVerified(fbNoEmailClientUser, 'facebook')).toBe(false);
+
+    const anonClientUser = {
+      uid: 'anon',
+      email: 'fake@example.com',
+      emailVerified: true,
+      isAnonymous: true,
+      providerData: [],
+    } as unknown as FirebaseUser;
+    expect(isTrustedSocialAccountVerified(anonClientUser)).toBe(false);
+  });
+
+  it('formats serialized Firestore JSON errors and auth error codes cleanly without leaking raw JSON', () => {
+    const firestorePermErr = new Error(
+      JSON.stringify({
+        error: '7 PERMISSION_DENIED: Missing or insufficient permissions.',
+        operationType: 'update',
+        path: 'users/abc',
+      })
+    );
+    const formattedAr = formatAppErrorMessage(firestorePermErr, arEG, 'ar-EG');
+    const formattedEn = formatAppErrorMessage(firestorePermErr, enUS, 'en-US');
+    expect(formattedAr).not.toContain('{');
+    expect(formattedAr).toContain('permission-denied');
+    expect(formattedEn).not.toContain('{');
+    expect(formattedEn).toContain('permission-denied');
+
+    const authDomainErr = Object.assign(new Error('Domain unauthorized'), { code: 'auth/unauthorized-domain' });
+    expect(formatAppErrorMessage(authDomainErr, arEG, 'ar-EG')).toContain('auth/unauthorized-domain');
+  });
 });
 
 describe('Server API Firebase ID Token Verification & Authorization Routes', () => {
@@ -200,26 +294,55 @@ describe('Server API Firebase ID Token Verification & Authorization Routes', () 
     }
   });
 
-  it('rejects Firebase ID tokens with unverified email with 403', async () => {
+  it('rejects unverified Google ID tokens with 403 while accepting Facebook/GitHub tokens with a valid email', async () => {
     const router = createApiRouter({
-      verifyIdToken: vi.fn(async () =>
-        makeFakeDecodedToken({
+      verifyIdToken: vi.fn(async (token: string) => {
+        if (token === 'facebook-token') {
+          return makeFakeDecodedToken({
+            email: 'fb@bbtech.cloud',
+            email_verified: false,
+            firebase: { identities: { 'facebook.com': ['fb_1'] }, sign_in_provider: 'facebook.com' },
+          });
+        }
+        if (token === 'facebook-no-email-token') {
+          return makeFakeDecodedToken({
+            email: undefined,
+            email_verified: false,
+            firebase: { identities: { 'facebook.com': ['fb_2'] }, sign_in_provider: 'facebook.com' },
+          });
+        }
+        return makeFakeDecodedToken({
           email: 'unverified@example.com',
           email_verified: false,
-        })
-      ),
+        });
+      }),
       revokeRefreshTokens: vi.fn(),
       revocationRegistry: createRevocationRegistry(),
     });
     const srv = await createTestServer(router);
     try {
-      const res = await fetch(`${srv.baseUrl}/api/auth/verify`, {
+      const googleUnverifiedRes = await fetch(`${srv.baseUrl}/api/auth/verify`, {
         method: 'POST',
         headers: { Authorization: 'Bearer unverified-token' },
       });
-      expect(res.status).toBe(403);
-      const body = await res.json();
-      expect(body.code).toBe('UNVERIFIED_EMAIL');
+      expect(googleUnverifiedRes.status).toBe(403);
+      expect((await googleUnverifiedRes.json()).code).toBe('UNVERIFIED_EMAIL');
+
+      const fbNoEmailRes = await fetch(`${srv.baseUrl}/api/auth/verify`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer facebook-no-email-token' },
+      });
+      expect(fbNoEmailRes.status).toBe(403);
+      expect((await fbNoEmailRes.json()).code).toBe('UNVERIFIED_EMAIL');
+
+      const fbOkRes = await fetch(`${srv.baseUrl}/api/auth/verify`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer facebook-token' },
+      });
+      expect(fbOkRes.status).toBe(200);
+      const fbBody = await fbOkRes.json();
+      expect(fbBody.valid).toBe(true);
+      expect(fbBody.provider).toBe('facebook.com');
     } finally {
       await srv.close();
     }

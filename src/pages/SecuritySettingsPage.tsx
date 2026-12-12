@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Loader2, LogOut, ShieldCheck, Trash2, X } from 'lucide-react';
 import { ApiError, useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
+import { formatAppErrorMessage } from '../services/errorFormat';
 
 export const SecuritySettingsPage: React.FC = () => {
   const {
@@ -51,10 +52,10 @@ export const SecuritySettingsPage: React.FC = () => {
           }
           setDeleteError(t.errors.reauthRequired);
         } catch (reErr: unknown) {
-          setDeleteError(reErr instanceof ApiError ? reErr.message : t.errors.reauthRequired);
+          setDeleteError(formatAppErrorMessage(reErr, t, locale));
         }
       } else {
-        setDeleteError(err instanceof ApiError ? err.message : t.errors.generic);
+        setDeleteError(formatAppErrorMessage(err, t, locale));
       }
     } finally {
       setDeleting(false);

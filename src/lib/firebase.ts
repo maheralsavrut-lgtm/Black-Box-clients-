@@ -5,6 +5,7 @@ import {
   FacebookAuthProvider,
   GithubAuthProvider,
   type Auth,
+  type User as FirebaseUser,
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -38,6 +39,48 @@ facebookProvider.addScope('email');
 
 export const githubProvider = new GithubAuthProvider();
 githubProvider.addScope('user:email');
+
+const TRUSTED_SOCIAL_UNVERIFIED_PROVIDERS = new Set(['facebook.com', 'github.com']);
+
+export function resolveVerifiedAccountEmail(firebaseUser: FirebaseUser | null | undefined): string | null {
+  if (!firebaseUser || firebaseUser.isAnonymous) return null;
+  const directEmail = typeof firebaseUser.email === 'string' ? firebaseUser.email.trim().toLowerCase() : '';
+  if (directEmail.length >= 3 && directEmail.includes('@')) {
+    return directEmail;
+  }
+  for (const info of firebaseUser.providerData || []) {
+    if (
+      info.providerId === 'google.com' ||
+      info.providerId === 'facebook.com' ||
+      info.providerId === 'github.com'
+    ) {
+      const provEmail = typeof info.email === 'string' ? info.email.trim().toLowerCase() : '';
+      if (provEmail.length >= 3 && provEmail.includes('@')) {
+        return provEmail;
+      }
+    }
+  }
+  return null;
+}
+
+export function isTrustedSocialAccountVerified(
+  firebaseUser: FirebaseUser | null | undefined,
+  preferredProvider?: 'google' | 'facebook' | 'github'
+): boolean {
+  if (!firebaseUser || firebaseUser.isAnonymous) return false;
+  const email = resolveVerifiedAccountEmail(firebaseUser);
+  if (!email) return false;
+  if (firebaseUser.emailVerified === true) return true;
+
+  const providerIds = (firebaseUser.providerData || []).map((p) => p.providerId);
+  if (preferredProvider === 'facebook' && providerIds.includes('facebook.com')) {
+    return true;
+  }
+  if (preferredProvider === 'github' && providerIds.includes('github.com')) {
+    return true;
+  }
+  return providerIds.some((id) => TRUSTED_SOCIAL_UNVERIFIED_PROVIDERS.has(id));
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -105,6 +148,8 @@ async function testConnection() {
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  void testConnection();
+}
 
 export default app;

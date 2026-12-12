@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { SUPPORTED_LOCALES } from '../i18n';
 import type { SupportedLocale } from '../i18n/types';
+import { formatAppErrorMessage } from '../services/errorFormat';
 
 export const PreferencesSettingsPage: React.FC = () => {
   const { user, updateProfile } = useAuth();
@@ -27,8 +28,8 @@ export const PreferencesSettingsPage: React.FC = () => {
         preferredLanguage: selectedLocale,
       });
       setSuccess(true);
-    } catch (err: any) {
-      setError(err?.message || t.errors.generic);
+    } catch (err: unknown) {
+      setError(formatAppErrorMessage(err, t, locale));
     } finally {
       setSaving(false);
     }
