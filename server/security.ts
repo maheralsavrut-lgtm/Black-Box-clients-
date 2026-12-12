@@ -60,6 +60,8 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 
 export const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 60 });
 export const apiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 180 });
+export const captchaChallengeRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
+export const captchaVerifyRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
 
 export function rateLimitMiddleware(limiter: RateLimiter) {
   return (req: Request, res: Response, next: NextFunction) => {

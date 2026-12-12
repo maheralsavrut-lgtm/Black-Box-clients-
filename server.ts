@@ -1,10 +1,74 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { createApiRouter } from './server/routes';
+import { RESERVED_USERNAMES, validateUsername } from './src/services/validation';
 
 dotenv.config();
+
+const EXPLICIT_ERROR_HTTP_CODES = new Set([
+  400, 401, 403, 404, 408, 409, 422, 429, 500, 502, 503, 504,
+]);
+
+const KNOWN_APP_ROUTES = new Set([
+  '/',
+  '/dashboard',
+  '/settings',
+  '/settings/profile',
+  '/settings/username',
+  '/settings/security',
+  '/settings/sessions',
+  '/settings/preferences',
+  '/privacy-policy',
+  '/terms-of-use',
+  '/support',
+  '/register',
+  '/forgot-password',
+  '/verify-email',
+  '/login',
+  '/logout',
+]);
+
+export function resolveHtmlRouteStatusCode(pathname: string): number {
+  const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+
+  const errorMatch = /^\/error\/(\d{3})$/.exec(cleanPath);
+  if (errorMatch) {
+    const code = Number(errorMatch[1]);
+    return EXPLICIT_ERROR_HTTP_CODES.has(code) ? code : 404;
+  }
+  if (cleanPath === '/error/offline') return 503;
+  if (cleanPath === '/error/unexpected') return 500;
+
+  if (KNOWN_APP_ROUTES.has(cleanPath)) {
+    return 200;
+  }
+
+  if (
+    cleanPath.startsWith('/api') ||
+    cleanPath.startsWith('/admin') ||
+    cleanPath.startsWith('/assets')
+  ) {
+    return 404;
+  }
+
+  // Single-segment /:username profile routes
+  const singleSegment = /^\/([^/]+)$/.exec(cleanPath);
+  if (singleSegment) {
+    const handle = singleSegment[1];
+    if (RESERVED_USERNAMES.has(handle.toLowerCase())) {
+      return 404;
+    }
+    const check = validateUsername(handle);
+    if (check.valid) {
+      return 200;
+    }
+  }
+
+  return 404;
+}
 
 async function startServer() {
   const app = express();
@@ -79,9 +143,24 @@ async function startServer() {
         middlewareMode: true,
         hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
       },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+
+    app.use('*', async (req, res, next) => {
+      const url = req.originalUrl;
+      const pathname = url.split('?')[0] || '/';
+      try {
+        const statusCode = resolveHtmlRouteStatusCode(pathname);
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        let template = fs.readFileSync(indexPath, 'utf-8');
+        template = await vite.transformIndexHtml(url, template);
+        res.status(statusCode).set({ 'Content-Type': 'text/html' }).end(template);
+      } catch (e) {
+        vite.ssrFixStacktrace(e as Error);
+        next(e);
+      }
+    });
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(
@@ -91,9 +170,11 @@ async function startServer() {
         index: false,
       })
     );
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      const pathname = req.originalUrl.split('?')[0] || req.path || '/';
+      const statusCode = resolveHtmlRouteStatusCode(pathname);
       res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.status(statusCode).sendFile(path.join(distPath, 'index.html'));
     });
   }
 
@@ -102,7 +183,9 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start BLACK BOX Accounts server:', err);
-  process.exit(1);
-});
+if (!process.env.VITEST) {
+  startServer().catch((err) => {
+    console.error('Failed to start BLACK BOX Accounts server:', err);
+    process.exit(1);
+  });
+}

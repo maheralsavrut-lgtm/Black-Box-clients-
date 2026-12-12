@@ -1,5 +1,5 @@
 import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { normalizeUsername, validateUsername } from './validation';
 
 export type UsernameAvailabilityStatus = 'available' | 'reclaimable' | 'taken' | 'invalid';
@@ -32,6 +32,7 @@ export async function checkUsernameAvailability(
   }
 
   const currentUid = auth.currentUser?.uid || null;
+  const path = `reserved_usernames/${check.normalized}`;
   try {
     const snap = await getDoc(doc(db, 'reserved_usernames', check.normalized));
     if (!snap.exists()) {
@@ -65,7 +66,7 @@ export async function checkUsernameAvailability(
         normalized: check.normalized,
       };
     }
-    throw err;
+    handleFirestoreError(err, OperationType.GET, path);
   }
 }
 

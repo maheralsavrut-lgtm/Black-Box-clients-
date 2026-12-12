@@ -131,6 +131,11 @@ export type ProviderAvailabilityMap = Record<
   { configured: boolean; mode: 'firebase_auth' }
 >;
 
+export interface CaptchaPassState {
+  passToken: string;
+  expiresAt: number;
+}
+
 interface AuthContextValue {
   user: UnifiedUser | null;
   session: AccountSessionRecord | null;
@@ -141,12 +146,15 @@ interface AuthContextValue {
   oauthBusy: boolean;
   activeProvider: SocialProviderId | null;
   authError: string | null;
+  captchaPass: CaptchaPassState | null;
   logoutModalOpen: boolean;
   clearAuthError: () => void;
+  setCaptchaPass: (pass: CaptchaPassState | null) => void;
+  clearCaptchaPass: () => void;
   openLogoutModal: () => void;
   closeLogoutModal: () => void;
   refreshSession: () => Promise<boolean>;
-  signInWithProvider: (provider: SocialProviderId) => Promise<boolean>;
+  signInWithProvider: (provider: SocialProviderId, overridePass?: CaptchaPassState) => Promise<boolean>;
   reauthenticateForSensitiveAction: () => Promise<boolean>;
   logoutCurrentSession: () => Promise<void>;
   logoutAllSessions: () => Promise<void>;
@@ -199,15 +207,15 @@ function formatProviderName(providerId: string): string {
 function extractCredentialFromAuthError(provider: SocialProviderId, err: unknown): AuthCredential | null {
   try {
     if (provider === 'facebook') {
-      return FacebookAuthProvider.credentialFromError(err as any) || OAuthProvider.credentialFromError(err as any);
+      return FacebookAuthProvider.credentialFromError(err as never) || OAuthProvider.credentialFromError(err as never);
     }
     if (provider === 'github') {
-      return GithubAuthProvider.credentialFromError(err as any) || OAuthProvider.credentialFromError(err as any);
+      return GithubAuthProvider.credentialFromError(err as never) || OAuthProvider.credentialFromError(err as never);
     }
     if (provider === 'google') {
-      return GoogleAuthProvider.credentialFromError(err as any) || OAuthProvider.credentialFromError(err as any);
+      return GoogleAuthProvider.credentialFromError(err as never) || OAuthProvider.credentialFromError(err as never);
     }
-    return OAuthProvider.credentialFromError(err as any);
+    return OAuthProvider.credentialFromError(err as never);
   } catch {
     return null;
   }
@@ -223,6 +231,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [oauthBusy, setOauthBusy] = useState(false);
   const [activeProvider, setActiveProvider] = useState<SocialProviderId | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [captchaPass, setCaptchaPassState] = useState<CaptchaPassState | null>(null);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
 
   const localeRef = useRef<SupportedLocale>(locale);
@@ -233,6 +242,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const sessionRef = useRef<AccountSessionRecord | null>(null);
   sessionRef.current = session;
+
+  const captchaPassRef = useRef<CaptchaPassState | null>(null);
+  captchaPassRef.current = captchaPass;
+
+  const setCaptchaPass = useCallback((pass: CaptchaPassState | null) => {
+    captchaPassRef.current = pass;
+    setCaptchaPassState(pass);
+  }, []);
+
+  const clearCaptchaPass = useCallback(() => {
+    captchaPassRef.current = null;
+    setCaptchaPassState(null);
+  }, []);
 
   const preferredProviderRef = useRef<SocialProviderId | null>(null);
   const telemetryRef = useRef<ClientTelemetryPayload | null>(null);
@@ -269,6 +291,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (idToken) {
         await fetch('/api/auth/revoke', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`,
@@ -281,29 +304,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const verifyIdTokenOnServer = useCallback(async (idToken: string): Promise<void> => {
-    const res = await fetch('/api/auth/verify', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({}),
-    });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new ApiError(
-        errData?.message || 'Firebase ID token verification failed.',
-        res.status,
-        errData?.code || 'INVALID_FIREBASE_TOKEN'
-      );
-    }
-  }, []);
+  const verifyIdTokenOnServer = useCallback(
+    async (idToken: string, oauthAttemptToken?: string): Promise<void> => {
+      const res = await fetch('/api/auth/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(oauthAttemptToken ? { oauthAttemptToken } : {}),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new ApiError(
+          errData?.message || 'Firebase ID token verification failed.',
+          res.status,
+          errData?.code || 'INVALID_FIREBASE_TOKEN'
+        );
+      }
+    },
+    []
+  );
 
   const hydrateFromFirebaseUser = useCallback(
     async (
       firebaseUser: FirebaseUser,
-      options: { forceTokenRefresh?: boolean; markReauth?: boolean; preferredProvider?: SocialProviderId } = {}
+      options: {
+        forceTokenRefresh?: boolean;
+        markReauth?: boolean;
+        preferredProvider?: SocialProviderId;
+        oauthAttemptToken?: string;
+      } = {}
     ): Promise<boolean> => {
       if (!isTrustedSocialAccountVerified(firebaseUser, options.preferredProvider)) {
         throw new StoreActionError(
@@ -316,7 +348,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const idToken = await firebaseUser.getIdToken(Boolean(options.forceTokenRefresh));
       setBearerTokenState(idToken);
 
-      await verifyIdTokenOnServer(idToken);
+      await verifyIdTokenOnServer(idToken, options.oauthAttemptToken);
 
       const detectedProviders = detectFirebaseProviders(firebaseUser);
       const activeProv: SocialProviderId =
@@ -408,6 +440,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ) {
           setAuthError(msg);
           await signOut(auth).catch(() => undefined);
+        } else if (
+          err instanceof ApiError &&
+          (err.code === 'CAPTCHA_REQUIRED' ||
+            err.code === 'OAUTH_ATTEMPT_EXPIRED' ||
+            err.code === 'CAPTCHA_PASS_INVALID' ||
+            err.code === 'CAPTCHA_VISITOR_INVALID')
+        ) {
+          await signOut(auth).catch(() => undefined);
         }
         clearAuthState();
       } finally {
@@ -435,6 +475,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const freshToken = await fbUser.getIdToken(true);
       const res = await fetch('/api/auth/refresh', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${freshToken}`,
@@ -454,14 +495,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [clearAuthState, hydrateFromFirebaseUser]);
 
   const signInWithProvider = useCallback(
-    async (provider: SocialProviderId): Promise<boolean> => {
+    async (provider: SocialProviderId, overridePass?: CaptchaPassState): Promise<boolean> => {
+      const activePass = overridePass || captchaPassRef.current;
+      if (!activePass || !activePass.passToken || activePass.expiresAt <= Date.now()) {
+        clearCaptchaPass();
+        setAuthError(t.captcha.requiredError);
+        return false;
+      }
+
       setOauthBusy(true);
       setActiveProvider(provider);
       setAuthError(null);
       interactiveSignInLockRef.current = true;
       preferredProviderRef.current = provider;
 
+      // Consume client pass immediately so it cannot be re-submitted by double clicks
+      clearCaptchaPass();
+
       try {
+        const oauthStartRes = await fetch('/api/auth/oauth/start', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider,
+            passToken: activePass.passToken,
+          }),
+        });
+        const oauthStartData = await oauthStartRes.json().catch(() => ({}));
+        if (!oauthStartRes.ok || !oauthStartData?.oauthAttemptToken) {
+          throw new ApiError(
+            oauthStartData?.message || 'Human verification is required before signing in.',
+            oauthStartRes.status,
+            oauthStartData?.code || 'CAPTCHA_REQUIRED'
+          );
+        }
+        const oauthAttemptToken = String(oauthStartData.oauthAttemptToken);
+
         const cred = await signInWithPopup(auth, getProviderInstance(provider));
 
         if (!isTrustedSocialAccountVerified(cred.user, provider)) {
@@ -474,7 +544,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           );
         }
 
-        // Complete pending safe provider linking only when verified canonical emails match within 5 minutes
         if (pendingLinkRef.current) {
           const pending = pendingLinkRef.current;
           pendingLinkRef.current = null;
@@ -493,7 +562,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             try {
               await linkWithCredential(cred.user, pending.credential);
             } catch {
-              // If credential expired or already linked, proceed safely with primary verified sign-in
+              // If credential expired or already linked, proceed cleanly with primary sign-in
             }
           }
         }
@@ -501,6 +570,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await hydrateFromFirebaseUser(cred.user, {
           forceTokenRefresh: true,
           preferredProvider: provider,
+          oauthAttemptToken,
         });
         return true;
       } catch (err: unknown) {
@@ -545,7 +615,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (err.code === 'DEVICE_BLOCKED' ||
             err.code === 'BROWSER_BLOCKED' ||
             err.code === 'UNVERIFIED_PROVIDER_EMAIL' ||
-            err.code === 'UNVERIFIED_EMAIL')
+            err.code === 'UNVERIFIED_EMAIL' ||
+            err.code === 'CAPTCHA_REQUIRED' ||
+            err.code === 'OAUTH_ATTEMPT_EXPIRED' ||
+            err.code === 'CAPTCHA_PROVIDER_MISMATCH')
         ) {
           await signOut(auth).catch(() => undefined);
           clearAuthState();
@@ -558,7 +631,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setActiveProvider(null);
       }
     },
-    [clearAuthState, hydrateFromFirebaseUser, mapErrorMessage]
+    [clearAuthState, clearCaptchaPass, hydrateFromFirebaseUser, mapErrorMessage, t.captcha.requiredError]
   );
 
   const reauthenticateForSensitiveAction = useCallback(async (): Promise<boolean> => {
@@ -605,12 +678,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // always proceed with Firebase signOut
     } finally {
+      clearCaptchaPass();
       rotateLocalTelemetrySessionId();
       await signOut(auth).catch(() => undefined);
       setLogoutModalOpen(false);
       clearAuthState();
     }
-  }, [clearAuthState, revokeCurrentTokenOnServer]);
+  }, [clearAuthState, clearCaptchaPass, revokeCurrentTokenOnServer]);
 
   const logoutAllSessions = useCallback(async () => {
     const fbUser = auth.currentUser;
@@ -624,12 +698,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // always proceed with Firebase signOut
     } finally {
+      clearCaptchaPass();
       rotateLocalTelemetrySessionId();
       await signOut(auth).catch(() => undefined);
       setLogoutModalOpen(false);
       clearAuthState();
     }
-  }, [clearAuthState, revokeCurrentTokenOnServer]);
+  }, [clearAuthState, clearCaptchaPass, revokeCurrentTokenOnServer]);
 
   const updateProfile = useCallback(
     async (payload: { displayName?: string; preferredLanguage?: SupportedLocale }): Promise<UnifiedUser> => {
@@ -830,8 +905,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         oauthBusy,
         activeProvider,
         authError,
+        captchaPass,
         logoutModalOpen,
         clearAuthError: () => setAuthError(null),
+        setCaptchaPass,
+        clearCaptchaPass,
         openLogoutModal: () => setLogoutModalOpen(true),
         closeLogoutModal: () => setLogoutModalOpen(false),
         refreshSession,

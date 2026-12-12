@@ -36,6 +36,41 @@ export function formatAppErrorMessage(
       ? `تم حظر الطلب بسبب عدم تطابق النطاق (${code}).`
       : `Request origin blocked (${code}).`;
   }
+  if (
+    code === 'CAPTCHA_REQUIRED' ||
+    code === 'CAPTCHA_PASS_INVALID' ||
+    code === 'CAPTCHA_PASS_USED' ||
+    code === 'CAPTCHA_PASS_EXPIRED' ||
+    code === 'CAPTCHA_VISITOR_INVALID' ||
+    code === 'CAPTCHA_VISITOR_MISMATCH'
+  ) {
+    return t.captcha.requiredError;
+  }
+  if (
+    code === 'OAUTH_ATTEMPT_EXPIRED' ||
+    code === 'OAUTH_ATTEMPT_INVALID' ||
+    code === 'OAUTH_ATTEMPT_USED'
+  ) {
+    return t.captcha.oauthAttemptExpiredError;
+  }
+  if (code === 'CAPTCHA_PROVIDER_MISMATCH') {
+    return t.captcha.providerMismatchError;
+  }
+  if (code === 'CAPTCHA_EXPIRED') {
+    return t.captcha.expiredError;
+  }
+  if (code === 'CAPTCHA_ATTEMPTS_EXCEEDED') {
+    return t.captcha.attemptsExceededError;
+  }
+  if (code === 'CAPTCHA_INCORRECT') {
+    return t.captcha.incorrectError;
+  }
+  if (code === 'INVALID_CAPTCHA_PAYLOAD' || code === 'INVALID_CAPTCHA_COORDINATES') {
+    return t.captcha.bypassBlockedError;
+  }
+  if (code === 'RATE_LIMITED') {
+    return t.captcha.rateLimitedError;
+  }
 
   if (err instanceof Error || code) {
     const msg = err instanceof Error ? err.message || '' : '';

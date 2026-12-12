@@ -4,9 +4,6 @@ import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 
 function resolveProjectId(): string {
-  if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_PROJECT_ID.trim()) {
-    return process.env.FIREBASE_PROJECT_ID.trim();
-  }
   try {
     const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
@@ -17,6 +14,9 @@ function resolveProjectId(): string {
     }
   } catch {
     // ignore missing config
+  }
+  if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_PROJECT_ID.trim()) {
+    return process.env.FIREBASE_PROJECT_ID.trim();
   }
   return '';
 }

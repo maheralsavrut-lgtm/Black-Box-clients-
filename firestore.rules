@@ -47,16 +47,6 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
-      return isEmailVerified() && (
-        exists(/databases/$(database)/documents/sub_admins/$(request.auth.uid)) ||
-        (
-          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
-        )
-      );
-    }
-
     function isSupportedLocale(lang) {
       return lang in ['ar-EG', 'en-US', 'fr-FR', 'it-IT', 'ru-RU', 'zh-CN', 'de-DE'];
     }
@@ -74,13 +64,12 @@ service cloud.firestore {
       return data.keys().hasAll([
           'uid', 'primaryEmail', 'normalizedEmail', 'originalSignupProvider',
           'displayName', 'username', 'generatedAccountId', 'preferredLanguage',
-          'role', 'status', 'balance', 'ordersCount', 'createdAt', 'updatedAt'
+          'status', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
           'uid', 'primaryEmail', 'normalizedEmail', 'originalSignupProvider',
           'displayName', 'avatarUrl', 'username', 'generatedAccountId',
-          'preferredLanguage', 'role', 'status', 'balance', 'ordersCount',
-          'createdAt', 'updatedAt'
+          'preferredLanguage', 'status', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == userId &&
         data.uid == request.auth.uid &&
@@ -92,24 +81,26 @@ service cloud.firestore {
         isValidUsernameFormat(data.username) &&
         data.generatedAccountId is string && data.generatedAccountId.matches('^bb-[a-z0-9]{8}$') &&
         isSupportedLocale(data.preferredLanguage) &&
-        data.role == 'user' &&
         data.status == 'active' &&
-        data.balance == 0 &&
-        data.ordersCount == 0 &&
         data.createdAt == request.time &&
         data.updatedAt == request.time;
     }
 
     function isValidUserUpdate(next, prev) {
       return !next.diff(prev).affectedKeys().hasAny([
-          'role', 'permissions', 'balance', 'ordersCount', 'orders_count',
-          'bx_balance', 'real_balance', 'tier', 'status', 'createdAt', 'id'
+          'uid', 'primaryEmail', 'normalizedEmail', 'originalSignupProvider',
+          'generatedAccountId', 'role', 'permissions', 'balance', 'ordersCount',
+          'tier', 'status', 'createdAt', 'id'
         ]) &&
+        next.uid == prev.uid &&
+        next.generatedAccountId == prev.generatedAccountId &&
+        next.originalSignupProvider == prev.originalSignupProvider &&
+        next.createdAt == prev.createdAt &&
         next.updatedAt == request.time &&
-        (!('displayName' in next) || (next.displayName is string && next.displayName.size() >= 1 && next.displayName.size() <= 80)) &&
-        (!('preferredLanguage' in next) || isSupportedLocale(next.preferredLanguage)) &&
+        next.displayName is string && next.displayName.size() >= 1 && next.displayName.size() <= 80 &&
+        isSupportedLocale(next.preferredLanguage) &&
         (!('avatarUrl' in next) || next.avatarUrl == null || (next.avatarUrl is string && next.avatarUrl.size() <= 1024)) &&
-        (!('username' in next) || isValidUsernameFormat(next.username));
+        isValidUsernameFormat(next.username);
     }
 
     function isValidAuthIdentity(data, userId, providerId) {
@@ -117,6 +108,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'uid', 'provider', 'providerUserId', 'verifiedEmail', 'createdAt', 'updatedAt']) &&
         data.id == providerId &&
         data.uid == userId &&
+        data.uid == request.auth.uid &&
         isSupportedProvider(data.provider) &&
         data.provider == providerId &&
         data.providerUserId is string && data.providerUserId.size() >= 1 && data.providerUserId.size() <= 128 &&
@@ -127,12 +119,11 @@ service cloud.firestore {
 
     function isValidUserSession(data, userId, sessionId) {
       return data.keys().hasAll([
-          'sessionId', 'uid', 'provider', 'loginSourceProductId',
-          'deviceClientId', 'browserClientId', 'deviceSignature', 'browserSignature',
-          'status', 'createdAt', 'lastActiveAt'
+          'sessionId', 'uid', 'provider', 'deviceClientId', 'browserClientId',
+          'deviceSignature', 'browserSignature', 'status', 'createdAt', 'lastActiveAt'
         ]) &&
         data.keys().hasOnly([
-          'sessionId', 'uid', 'provider', 'providerIdentity', 'loginSourceProductId',
+          'sessionId', 'uid', 'provider', 'providerIdentity',
           'deviceClientId', 'browserClientId', 'deviceType', 'deviceName',
           'osName', 'osVersion', 'browserName', 'browserVersion',
           'deviceSignature', 'browserSignature', 'userAgent', 'ipAddress',
@@ -141,9 +132,9 @@ service cloud.firestore {
         ]) &&
         data.sessionId == sessionId &&
         data.uid == userId &&
+        data.uid == request.auth.uid &&
         isSupportedProvider(data.provider) &&
         (!('providerIdentity' in data) || (data.providerIdentity is string && data.providerIdentity.size() <= 254)) &&
-        data.loginSourceProductId is string && data.loginSourceProductId.size() >= 1 && data.loginSourceProductId.size() <= 64 &&
         data.deviceClientId is string && data.deviceClientId.size() >= 8 && data.deviceClientId.size() <= 80 &&
         data.browserClientId is string && data.browserClientId.size() >= 8 && data.browserClientId.size() <= 80 &&
         data.deviceSignature is string && data.deviceSignature.size() >= 8 && data.deviceSignature.size() <= 128 &&
@@ -174,6 +165,7 @@ service cloud.firestore {
         ]) &&
         data.id == restrictionId &&
         data.uid == userId &&
+        data.uid == request.auth.uid &&
         data.type in ['browser', 'device'] &&
         data.clientId is string && data.clientId.size() >= 8 && data.clientId.size() <= 80 &&
         data.signature is string && data.signature.size() >= 8 && data.signature.size() <= 128 &&
@@ -194,6 +186,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'uid', 'eventType', 'sessionId', 'provider', 'deviceSummary', 'details', 'createdAt']) &&
         data.id == eventId &&
         data.uid == userId &&
+        data.uid == request.auth.uid &&
         data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 80 &&
         (!('sessionId' in data) || data.sessionId == null || (data.sessionId is string && data.sessionId.size() <= 80)) &&
         (!('provider' in data) || data.provider == null || (data.provider is string && data.provider.size() <= 32)) &&
@@ -222,64 +215,57 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
-    // 4. Users & User-Owned Subcollections (Strict Cross-User & Admin Isolation)
+    // 4. Users & User-Owned Subcollections (Strict UID Isolation & Parent Integrity)
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
       allow create: if isValidId(userId) &&
         isEmailVerified() &&
         isOwner(userId) &&
         isValidNewUser(incoming(), userId) &&
-        getAfter(/databases/$(database)/documents/reserved_usernames/$(incoming().username)).data.ownerUid == request.auth.uid;
+        getAfter(/databases/$(database)/documents/reserved_usernames/$(incoming().username)).data.ownerUid == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/public_profiles/$(incoming().username)).data.status == 'active';
       allow update: if isValidId(userId) &&
         isEmailVerified() &&
         isOwner(userId) &&
         isValidUserUpdate(incoming(), existing()) && (
-          // Action 1: Profile / Preferences / Avatar sync
+          // Action 1: Profile, language preferences, or avatar update
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLanguage', 'avatarUrl', 'updatedAt']) ||
-          // Action 2: Username update synced atomically with reserved_usernames & public_profiles
+          // Action 2: Atomic username update linked to reserved_usernames & public_profiles
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['username', 'updatedAt']) &&
             getAfter(/databases/$(database)/documents/reserved_usernames/$(incoming().username)).data.ownerUid == request.auth.uid &&
             getAfter(/databases/$(database)/documents/public_profiles/$(incoming().username)).data.status == 'active'
-          ) ||
-          // Action 3: One-time hydration of missing unified fields on existing legacy user records
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'uid', 'username', 'generatedAccountId', 'preferredLanguage',
-              'primaryEmail', 'normalizedEmail', 'originalSignupProvider',
-              'displayName', 'avatarUrl', 'updatedAt'
-            ]) &&
-            (!('uid' in incoming().diff(existing()).affectedKeys()) || !('uid' in existing()) || existing().uid == null || existing().uid == '') &&
-            (!('generatedAccountId' in incoming().diff(existing()).affectedKeys()) || !('generatedAccountId' in existing()) || existing().generatedAccountId == null || existing().generatedAccountId == '') &&
-            (!('primaryEmail' in incoming().diff(existing()).affectedKeys()) || !('primaryEmail' in existing()) || existing().primaryEmail == null || existing().primaryEmail == '') &&
-            (!('normalizedEmail' in incoming().diff(existing()).affectedKeys()) || !('normalizedEmail' in existing()) || existing().normalizedEmail == null || existing().normalizedEmail == '') &&
-            (!('originalSignupProvider' in incoming().diff(existing()).affectedKeys()) || !('originalSignupProvider' in existing()) || existing().originalSignupProvider == null || existing().originalSignupProvider == '')
           )
         );
       allow delete: if isValidId(userId) && isOwner(userId);
 
       match /auth_identities/{providerId} {
-        allow get: if isValidId(userId) && isSupportedProvider(providerId) && (isOwner(userId) || isAdmin());
-        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow get: if isValidId(userId) && isSupportedProvider(providerId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isSupportedProvider(providerId) && isEmailVerified() && isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
           isValidAuthIdentity(incoming(), userId, providerId) &&
           incoming().createdAt == request.time;
         allow update: if isValidId(userId) && isSupportedProvider(providerId) && isEmailVerified() && isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
           isValidAuthIdentity(incoming(), userId, providerId) &&
-          (!(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt);
+          incoming().createdAt == existing().createdAt;
         allow delete: if isValidId(userId) && isSupportedProvider(providerId) && isOwner(userId);
       }
 
       match /sessions/{sessionId} {
-        allow get: if isValidId(userId) && isValidId(sessionId) && (isOwner(userId) || isAdmin());
-        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(sessionId) && isEmailVerified() && isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
           isValidUserSession(incoming(), userId, sessionId) &&
           incoming().status == 'Active' &&
           incoming().createdAt == request.time;
         allow update: if isValidId(userId) && isValidId(sessionId) && isEmailVerified() && isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
           isValidUserSession(incoming(), userId, sessionId) &&
+          existing().status == 'Active' &&
           incoming().createdAt == existing().createdAt &&
           incoming().provider == existing().provider &&
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -291,14 +277,17 @@ service cloud.firestore {
       }
 
       match /restrictions/{restrictionId} {
-        allow get: if isValidId(userId) && isValidId(restrictionId) && (isOwner(userId) || isAdmin());
-        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow get: if isValidId(userId) && isValidId(restrictionId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(restrictionId) && isEmailVerified() && isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
           isValidRestriction(incoming(), userId, restrictionId) &&
           incoming().active == true &&
           incoming().createdAt == request.time;
         allow update: if isValidId(userId) && isValidId(restrictionId) && isEmailVerified() && isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
           isValidRestriction(incoming(), userId, restrictionId) &&
+          existing().active == true &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['active', 'liftedAt']) &&
           incoming().active == false &&
@@ -307,34 +296,13 @@ service cloud.firestore {
       }
 
       match /audit_logs/{eventId} {
-        allow get: if isValidId(userId) && isValidId(eventId) && (isOwner(userId) || isAdmin());
-        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(eventId) && isEmailVerified() && isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
           isValidAuditLog(incoming(), userId, eventId);
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
-      }
-
-      // Retired cross-product subcollections (locked down non-destructively)
-      match /product_authorizations/{productId} {
-        allow read, write: if false;
-      }
-
-      match /product_sessions/{productSessionId} {
-        allow read, write: if false;
-      }
-
-      // Retained legacy subcollections (preserved read-only for owner)
-      match /maherHistory/{messageId} {
-        allow get: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId);
-        allow create, update, delete: if false;
-      }
-
-      match /maherSettings/{settingId} {
-        allow get: if isValidId(userId) && isValidId(settingId) && isOwner(userId);
-        allow list: if false;
-        allow create, update, delete: if false;
       }
     }
 
@@ -367,43 +335,16 @@ service cloud.firestore {
         get(/databases/$(database)/documents/reserved_usernames/$(username)).data.ownerUid == request.auth.uid;
     }
 
-    // 6. Retired Cross-Product Catalog (Locked Down Without Deletion)
-    match /ecosystem_products/{appId} {
+    // 6. Server-Only Verification & Anti-Replay Paths (Never accessible to Client SDK)
+    match /captcha_challenges/{challengeId} {
       allow read, write: if false;
     }
 
-    // 7. Retained Legacy Collections (Locked Down Without Deletion)
-    match /gift_codes/{codeId} {
-      allow get: if isValidId(codeId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if false;
+    match /captcha_passes/{passId} {
+      allow read, write: if false;
     }
 
-    match /verification_requests/{requestId} {
-      allow get: if isValidId(requestId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if false;
-    }
-
-    match /admin_logs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if false;
-    }
-
-    match /sub_admins/{adminId} {
-      allow get: if isValidId(adminId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if false;
-    }
-
-    match /transactions/{txId} {
-      allow get: if isValidId(txId) && isAdmin();
-      allow list: if isAdmin();
-      allow create, update, delete: if false;
-    }
-
-    match /verification_tokens/{tokenId} {
+    match /oauth_attempts/{attemptId} {
       allow read, write: if false;
     }
   }

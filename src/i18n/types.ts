@@ -291,4 +291,82 @@ export interface TranslationDictionary {
     notFoundTitle: string;
     notFoundDescription: string;
   };
+  captcha: {
+    badge: string;
+    title: string;
+    subtitle: string;
+    instructions3d: string;
+    instructionsAccessible: string;
+    targetLabel: string;
+    interactiveLabel: string;
+    resetPose: string;
+    refreshChallenge: string;
+    verifyButton: string;
+    verifying: string;
+    verifiedTitle: string;
+    verifiedSubtitle: string;
+    switchToAccessible: string;
+    switchTo3d: string;
+    remainingAttempts: string;
+    timeRemaining: string;
+    expiredError: string;
+    attemptsExceededError: string;
+    incorrectError: string;
+    bypassBlockedError: string;
+    requiredError: string;
+    oauthAttemptExpiredError: string;
+    providerMismatchError: string;
+    rateLimitedError: string;
+    fallback2dLabel: string;
+    moveControlsHint: string;
+    rotateLeft: string;
+    rotateRight: string;
+    tiltUp: string;
+    tiltDown: string;
+    startOrientationLabel: string;
+    sequenceLabel: string;
+    selectOutcomeLabel: string;
+    directions: {
+      north: string;
+      east: string;
+      south: string;
+      west: string;
+    };
+    tilts: {
+      up: string;
+      level: string;
+      down: string;
+    };
+    moves: {
+      turn_cw_90: string;
+      turn_ccw_90: string;
+      turn_180: string;
+      tilt_invert: string;
+    };
+  };
+  errorPages: {
+    backButton: string;
+    homeButton: string;
+    retryButton: string;
+    dragHint: string;
+    staticFallbackBadge: string;
+    offlineBadge: string;
+    connectionRestored: string;
+    codes: {
+      '400': { title: string; description: string };
+      '401': { title: string; description: string };
+      '403': { title: string; description: string };
+      '404': { title: string; description: string };
+      '408': { title: string; description: string };
+      '409': { title: string; description: string };
+      '422': { title: string; description: string };
+      '429': { title: string; description: string };
+      '500': { title: string; description: string };
+      '502': { title: string; description: string };
+      '503': { title: string; description: string };
+      '504': { title: string; description: string };
+      unexpected: { title: string; description: string };
+      offline: { title: string; description: string };
+    };
+  };
 }

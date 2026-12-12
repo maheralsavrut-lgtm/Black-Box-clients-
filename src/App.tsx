@@ -1,11 +1,13 @@
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { I18nProvider } from './context/I18nContext';
 import { AuthProvider } from './context/AuthContext';
 import { AppShell } from './components/AppShell';
 import { ProtectedRoute, PublicOnlyRoute } from './components/RouteGuards';
+import { normalizeErrorPageCode } from './pages/errorCatalog';
+import { ErrorPage } from './pages/ErrorPage';
 
 const SignInPage = lazy(() =>
   import('./pages/SignInPage').then((m) => ({ default: m.SignInPage }))
@@ -47,6 +49,11 @@ const NotFoundPage = lazy(() =>
   import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage }))
 );
 
+const ErrorRouteResolver: React.FC = () => {
+  const { code } = useParams<{ code: string }>();
+  return <ErrorPage statusCode={normalizeErrorPageCode(code)} />;
+};
+
 const RouteFallback: React.FC = () => (
   <div className="flex-1 flex items-center justify-center py-24">
     <Loader2 className="w-7 h-7 animate-spin text-[#3B82F6]" />
@@ -60,104 +67,108 @@ export default function App() {
         <AuthProvider>
           <BrowserRouter>
             <AppShell>
-              <Suspense fallback={<RouteFallback />}>
-                <Routes>
-                  <Route
-                    path="/"
-                    element={
-                      <PublicOnlyRoute>
-                        <SignInPage />
-                      </PublicOnlyRoute>
-                    }
-                  />
+              <ErrorBoundary useFullErrorPage>
+                <Suspense fallback={<RouteFallback />}>
+                  <Routes>
+                    <Route
+                      path="/"
+                      element={
+                        <PublicOnlyRoute>
+                          <SignInPage />
+                        </PublicOnlyRoute>
+                      }
+                    />
 
-                  <Route path="/register" element={<Navigate to="/" replace />} />
-                  <Route path="/forgot-password" element={<Navigate to="/" replace />} />
-                  <Route path="/verify-email" element={<Navigate to="/" replace />} />
-                  <Route path="/login" element={<Navigate to="/" replace />} />
-                  <Route path="/logout" element={<Navigate to="/" replace />} />
+                    <Route path="/register" element={<Navigate to="/" replace />} />
+                    <Route path="/forgot-password" element={<Navigate to="/" replace />} />
+                    <Route path="/verify-email" element={<Navigate to="/" replace />} />
+                    <Route path="/login" element={<Navigate to="/" replace />} />
+                    <Route path="/logout" element={<Navigate to="/" replace />} />
 
-                  <Route
-                    path="/dashboard"
-                    element={
-                      <ProtectedRoute>
-                        <DashboardPage />
-                      </ProtectedRoute>
-                    }
-                  />
+                    <Route
+                      path="/dashboard"
+                      element={
+                        <ProtectedRoute>
+                          <DashboardPage />
+                        </ProtectedRoute>
+                      }
+                    />
 
-                  <Route
-                    path="/settings"
-                    element={<Navigate to="/settings/profile" replace />}
-                  />
+                    <Route
+                      path="/settings"
+                      element={<Navigate to="/settings/profile" replace />}
+                    />
 
-                  <Route
-                    path="/settings/profile"
-                    element={
-                      <ProtectedRoute>
-                        <SettingsLayout>
-                          <ProfileSettingsPage />
-                        </SettingsLayout>
-                      </ProtectedRoute>
-                    }
-                  />
+                    <Route
+                      path="/settings/profile"
+                      element={
+                        <ProtectedRoute>
+                          <SettingsLayout>
+                            <ProfileSettingsPage />
+                          </SettingsLayout>
+                        </ProtectedRoute>
+                      }
+                    />
 
-                  <Route
-                    path="/settings/username"
-                    element={
-                      <ProtectedRoute>
-                        <SettingsLayout>
-                          <UsernameSettingsPage />
-                        </SettingsLayout>
-                      </ProtectedRoute>
-                    }
-                  />
+                    <Route
+                      path="/settings/username"
+                      element={
+                        <ProtectedRoute>
+                          <SettingsLayout>
+                            <UsernameSettingsPage />
+                          </SettingsLayout>
+                        </ProtectedRoute>
+                      }
+                    />
 
-                  <Route
-                    path="/settings/security"
-                    element={
-                      <ProtectedRoute>
-                        <SettingsLayout>
-                          <SecuritySettingsPage />
-                        </SettingsLayout>
-                      </ProtectedRoute>
-                    }
-                  />
+                    <Route
+                      path="/settings/security"
+                      element={
+                        <ProtectedRoute>
+                          <SettingsLayout>
+                            <SecuritySettingsPage />
+                          </SettingsLayout>
+                        </ProtectedRoute>
+                      }
+                    />
 
-                  <Route
-                    path="/settings/sessions"
-                    element={
-                      <ProtectedRoute>
-                        <SettingsLayout>
-                          <SessionsSettingsPage />
-                        </SettingsLayout>
-                      </ProtectedRoute>
-                    }
-                  />
+                    <Route
+                      path="/settings/sessions"
+                      element={
+                        <ProtectedRoute>
+                          <SettingsLayout>
+                            <SessionsSettingsPage />
+                          </SettingsLayout>
+                        </ProtectedRoute>
+                      }
+                    />
 
-                  <Route
-                    path="/settings/preferences"
-                    element={
-                      <ProtectedRoute>
-                        <SettingsLayout>
-                          <PreferencesSettingsPage />
-                        </SettingsLayout>
-                      </ProtectedRoute>
-                    }
-                  />
+                    <Route
+                      path="/settings/preferences"
+                      element={
+                        <ProtectedRoute>
+                          <SettingsLayout>
+                            <PreferencesSettingsPage />
+                          </SettingsLayout>
+                        </ProtectedRoute>
+                      }
+                    />
 
-                  <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
-                  <Route path="/terms-of-use" element={<TermsOfUsePage />} />
-                  <Route path="/support" element={<SupportPage />} />
+                    <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+                    <Route path="/terms-of-use" element={<TermsOfUsePage />} />
+                    <Route path="/support" element={<SupportPage />} />
 
-                  <Route path="/api/*" element={<NotFoundPage />} />
-                  <Route path="/admin/*" element={<NotFoundPage />} />
-                  <Route path="/assets/*" element={<NotFoundPage />} />
+                    <Route path="/error/:code" element={<ErrorRouteResolver />} />
 
-                  <Route path="/:username" element={<PublicProfilePage />} />
-                  <Route path="*" element={<NotFoundPage />} />
-                </Routes>
-              </Suspense>
+                    <Route path="/api/*" element={<NotFoundPage />} />
+                    <Route path="/admin/*" element={<NotFoundPage />} />
+                    <Route path="/assets/*" element={<NotFoundPage />} />
+
+                    <Route path="/:username" element={<PublicProfilePage />} />
+                    <Route path="*" element={<NotFoundPage />} />
+                  </Routes>
+                </Suspense>
+              </ErrorBoundary>
             </AppShell>
           </BrowserRouter>
         </AuthProvider>

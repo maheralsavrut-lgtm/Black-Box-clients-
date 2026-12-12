@@ -2,8 +2,15 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { revokeUserRefreshTokens, verifyFirebaseIdToken } from './firebaseAdmin';
 import {
+  createCaptchaService,
+  type CaptchaMode,
+  type CaptchaService,
+} from './captchaService';
+import {
   apiRateLimiter,
   authRateLimiter,
+  captchaChallengeRateLimiter,
+  captchaVerifyRateLimiter,
   extractFirebaseBearerToken,
   rateLimitMiddleware,
   revocationRegistry as defaultRevocationRegistry,
@@ -20,6 +27,8 @@ export interface RouteDependencies {
   verifyIdToken?: (idToken: string) => Promise<DecodedIdToken>;
   revokeRefreshTokens?: (uid: string) => Promise<{ revoked: boolean; reason?: string }>;
   revocationRegistry?: RevocationRegistry;
+  captchaService?: CaptchaService;
+  enforceCaptchaGate?: boolean;
 }
 
 const TRUSTED_SOCIAL_EMAIL_PROVIDERS = new Set(['facebook.com', 'github.com']);
@@ -38,6 +47,8 @@ export function createApiRouter(deps: RouteDependencies = {}) {
   const verifyFn = deps.verifyIdToken || verifyFirebaseIdToken;
   const revokeFn = deps.revokeRefreshTokens || revokeUserRefreshTokens;
   const revocations = deps.revocationRegistry || defaultRevocationRegistry;
+  const captcha = deps.captchaService || createCaptchaService();
+  const enforceCaptchaGate = deps.enforceCaptchaGate !== false;
 
   router.use((_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -45,6 +56,17 @@ export function createApiRouter(deps: RouteDependencies = {}) {
     res.setHeader('Expires', '0');
     next();
   });
+
+  const requireValidOrigin = (req: Request, res: Response, next: NextFunction) => {
+    const originCheck = verifyAllowedApiOrigin(req);
+    if (!originCheck.valid) {
+      return res.status(403).json({
+        code: originCheck.reason || 'ORIGIN_FORBIDDEN',
+        message: 'Cross-origin request blocked.',
+      });
+    }
+    return next();
+  };
 
   const requireFirebaseAuth = async (
     req: FirebaseAuthenticatedRequest,
@@ -108,8 +130,77 @@ export function createApiRouter(deps: RouteDependencies = {}) {
       status: 'ok',
       service: 'blackbox-accounts',
       auth: 'firebase-auth',
+      captcha: 'server-3d-gate',
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // Server-Side Human Verification CAPTCHA & OAuth Intent Endpoints
+  // ---------------------------------------------------------------------------
+  router.get('/captcha/status', requireValidOrigin, (req, res) => {
+    return res.json(captcha.getGateStatus(req));
+  });
+
+  router.post(
+    '/captcha/challenge',
+    requireValidOrigin,
+    rateLimitMiddleware(captchaChallengeRateLimiter),
+    (req, res) => {
+      const rawMode = typeof req.body?.mode === 'string' ? req.body.mode.trim().toLowerCase() : '3d';
+      const mode: CaptchaMode = rawMode === 'accessible' ? 'accessible' : '3d';
+      const payload = captcha.issueChallenge(req, res, mode);
+      return res.json(payload);
+    }
+  );
+
+  router.post(
+    '/captcha/verify',
+    requireValidOrigin,
+    rateLimitMiddleware(captchaVerifyRateLimiter),
+    (req, res) => {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const result = captcha.verifyChallenge(req, res, body);
+      if (!result.ok) {
+        return res.status(result.status).json({
+          verified: false,
+          code: result.code,
+          message: result.message,
+          remainingAttempts: result.remainingAttempts ?? null,
+          challengeExhausted: Boolean(result.challengeExhausted),
+        });
+      }
+      return res.json({
+        verified: true,
+        code: result.code,
+        passToken: result.passToken,
+        expiresAt: result.expiresAt,
+      });
+    }
+  );
+
+  router.post(
+    '/auth/oauth/start',
+    requireValidOrigin,
+    rateLimitMiddleware(authRateLimiter),
+    (req, res) => {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const result = captcha.startOAuthAttempt(req, res, body);
+      if (!result.ok) {
+        return res.status(result.status).json({
+          ok: false,
+          code: result.code,
+          message: result.message,
+        });
+      }
+      return res.json({
+        ok: true,
+        code: result.code,
+        provider: result.provider,
+        oauthAttemptToken: result.oauthAttemptToken,
+        expiresAt: result.expiresAt,
+      });
+    }
+  );
 
   router.post(
     '/auth/verify',
@@ -117,6 +208,30 @@ export function createApiRouter(deps: RouteDependencies = {}) {
     requireFirebaseAuth,
     (req: FirebaseAuthenticatedRequest, res) => {
       const decoded = req.firebaseAuth!;
+
+      if (enforceCaptchaGate) {
+        const oauthAttemptToken =
+          (typeof req.body?.oauthAttemptToken === 'string' ? req.body.oauthAttemptToken : undefined) ||
+          (typeof req.headers['x-bb-oauth-attempt'] === 'string'
+            ? req.headers['x-bb-oauth-attempt']
+            : undefined);
+
+        const gateCheck = captcha.verifyOrConsumeAuthBinding(req, res, {
+          uid: decoded.uid,
+          authTime: Number(decoded.auth_time || decoded.iat || 0),
+          signInProvider: decoded.firebase?.sign_in_provider,
+          oauthAttemptToken,
+        });
+
+        if (!gateCheck.ok) {
+          return res.status(gateCheck.status).json({
+            valid: false,
+            code: gateCheck.code,
+            message: gateCheck.message,
+          });
+        }
+      }
+
       return res.json({
         valid: true,
         uid: decoded.uid,
@@ -135,6 +250,13 @@ export function createApiRouter(deps: RouteDependencies = {}) {
     requireFirebaseAuth,
     (req: FirebaseAuthenticatedRequest, res) => {
       const decoded = req.firebaseAuth!;
+      if (enforceCaptchaGate && !captcha.hasActiveVerifiedSession(req, decoded.uid)) {
+        return res.status(403).json({
+          valid: false,
+          code: 'CAPTCHA_REQUIRED',
+          message: 'Human verification session expired. Please verify and sign in again.',
+        });
+      }
       const telemetry = extractClientTelemetry(req);
       return res.json({
         valid: true,
@@ -166,6 +288,7 @@ export function createApiRouter(deps: RouteDependencies = {}) {
       const tokenIssuedAt = Number(decoded.iat || decoded.auth_time || 0);
       const revokedAtSec = Math.max(tokenIssuedAt, Math.floor(Date.now() / 1000));
       revocations.recordUserRevocation(decoded.uid, revokedAtSec);
+      captcha.clearAuthCookiesForVisitor(req, res, decoded.uid);
       return res.json({
         ok: true,
         uid: decoded.uid,
@@ -179,7 +302,14 @@ export function createApiRouter(deps: RouteDependencies = {}) {
     '/telemetry/client',
     rateLimitMiddleware(apiRateLimiter),
     requireFirebaseAuth,
-    (req, res) => {
+    (req: FirebaseAuthenticatedRequest, res) => {
+      const decoded = req.firebaseAuth!;
+      if (enforceCaptchaGate && !captcha.hasActiveVerifiedSession(req, decoded.uid)) {
+        return res.status(403).json({
+          code: 'CAPTCHA_REQUIRED',
+          message: 'Human verification session required.',
+        });
+      }
       const telemetry = extractClientTelemetry(req);
       return res.json({
         ipAddress: telemetry.ipAddress,

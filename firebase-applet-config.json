@@ -1,9 +1,12 @@
 {
-  "projectId": "black-box-c4847",
-  "appId": "1:824717519714:web:2a907dee19c75b75045a3b",
-  "apiKey": "AIzaSyDKk5oIaE1LYOmoYMd2t6PnitXwXxHTSl4",
-  "authDomain": "black-box-c4847.firebaseapp.com",
-  "firestoreDatabaseId": "(default)",
-  "storageBucket": "black-box-c4847.firebasestorage.app",
-  "messagingSenderId": "824717519714"
+  "projectId": "even-map-607pf",
+  "appId": "1:1087595584472:web:d6a1856bc5f4f809a2b0ad",
+  "apiKey": "AIzaSyDxy3tqKlW2w4CSIXRni_IxQ9-B_RXfCX4",
+  "authDomain": "even-map-607pf.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-641f7965-3045-4861-ab71-da75395c2cbd",
+  "storageBucket": "even-map-607pf.firebasestorage.app",
+  "messagingSenderId": "1087595584472",
+  "measurementId": "",
+  "oAuthClientId": "1087595584472-k9gq6q0o9vkin5cip8d17a4d88gmv1l3.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }

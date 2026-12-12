@@ -164,7 +164,12 @@ export function detectFirebaseProviders(firebaseUser: FirebaseUser): Array<{
 function toIsoString(value: unknown, fallback?: string): string {
   if (!value) return fallback || new Date().toISOString();
   if (value instanceof Timestamp) return value.toDate().toISOString();
-  if (typeof value === 'object' && value !== null && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as { toDate: () => Date }).toDate === 'function'
+  ) {
     return (value as { toDate: () => Date }).toDate().toISOString();
   }
   if (typeof value === 'string') return value;
@@ -174,6 +179,32 @@ function toIsoString(value: unknown, fallback?: string): string {
 function toNullableIsoString(value: unknown): string | null {
   if (!value) return null;
   return toIsoString(value);
+}
+
+function parseEpochMs(value: unknown): number | null {
+  if (!value) return null;
+  if (value instanceof Timestamp) return value.toMillis();
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toMillis' in value &&
+    typeof (value as { toMillis?: unknown }).toMillis === 'function'
+  ) {
+    return (value as { toMillis: () => number }).toMillis();
+  }
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as { toDate?: unknown }).toDate === 'function'
+  ) {
+    return (value as { toDate: () => Date }).toDate().getTime();
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
 }
 
 function sanitizeHttpsAvatar(url: string | null | undefined): string | null {
@@ -271,6 +302,7 @@ export async function fetchServerClientTelemetry(idToken: string): Promise<Clien
   try {
     const res = await fetch('/api/telemetry/client', {
       method: 'GET',
+      credentials: 'include',
       headers: {
         Authorization: `Bearer ${idToken}`,
       },
@@ -379,10 +411,7 @@ export async function ensureUnifiedUserRecord(
       username: chosenUsername,
       generatedAccountId,
       preferredLanguage: validLang,
-      role: 'user',
       status: 'active',
-      balance: 0,
-      ordersCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -410,108 +439,24 @@ export async function ensureUnifiedUserRecord(
   }
 
   const data = snap.data() || {};
-  const hydrationPatch: Record<string, unknown> = {};
-  let reservedHandleForHydration: string | null = null;
-
-  if (!data.uid) hydrationPatch.uid = uid;
-  if (!data.primaryEmail) hydrationPatch.primaryEmail = rawEmail.slice(0, 254);
-  if (!data.normalizedEmail) hydrationPatch.normalizedEmail = canonicalEmail.slice(0, 254);
-  if (!data.originalSignupProvider) hydrationPatch.originalSignupProvider = preferredProvider;
-  if (!data.generatedAccountId) hydrationPatch.generatedAccountId = generateSystemAccountId();
-  if (!data.preferredLanguage || !isSupportedLocale(String(data.preferredLanguage))) {
-    hydrationPatch.preferredLanguage = validLang;
-  }
-  if (!data.displayName || !isValidDisplayName(String(data.displayName))) {
-    hydrationPatch.displayName = safeDisplayName;
-  }
-  if (
-    data.avatarUrl !== undefined &&
-    data.avatarUrl !== null &&
-    sanitizeHttpsAvatar(String(data.avatarUrl)) !== data.avatarUrl
-  ) {
-    hydrationPatch.avatarUrl = sanitizeHttpsAvatar(String(data.avatarUrl));
-  }
-  const existingUsername = typeof data.username === 'string' ? data.username : '';
-  if (!existingUsername || !validateUsername(existingUsername).valid) {
-    reservedHandleForHydration = await findAvailableUsernameForUser(
-      uid,
-      String(data.displayName || safeDisplayName),
-      String(data.primaryEmail || rawEmail)
-    );
-    hydrationPatch.username = reservedHandleForHydration;
-  }
-
-  if (Object.keys(hydrationPatch).length > 0) {
-    hydrationPatch.updatedAt = serverTimestamp();
-    const batch = writeBatch(db);
-    if (reservedHandleForHydration) {
-      batch.set(doc(db, 'reserved_usernames', reservedHandleForHydration), {
-        username: reservedHandleForHydration,
-        ownerUid: uid,
-        status: 'active',
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'public_profiles', reservedHandleForHydration), {
-        username: reservedHandleForHydration,
-        displayName: String(data.displayName || safeDisplayName),
-        status: 'active',
-        updatedAt: serverTimestamp(),
-      });
-    }
-    batch.update(userRef, hydrationPatch);
-    try {
-      await batch.commit();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
-    }
-  }
-
-  const merged = { ...data, ...hydrationPatch };
-  const activeUsername = String(merged.username || reservedHandleForHydration || '');
-
-  if (activeUsername && !reservedHandleForHydration) {
-    try {
-      const pubSnap = await getDoc(doc(db, 'public_profiles', activeUsername));
-      if (!pubSnap.exists()) {
-        const resSnap = await getDoc(doc(db, 'reserved_usernames', activeUsername)).catch(() => null);
-        if (!resSnap || !resSnap.exists() || resSnap.data()?.ownerUid === uid) {
-          const syncBatch = writeBatch(db);
-          syncBatch.set(doc(db, 'reserved_usernames', activeUsername), {
-            username: activeUsername,
-            ownerUid: uid,
-            status: 'active',
-            updatedAt: serverTimestamp(),
-          });
-          syncBatch.set(doc(db, 'public_profiles', activeUsername), {
-            username: activeUsername,
-            displayName: String(merged.displayName || safeDisplayName),
-            status: 'active',
-            updatedAt: serverTimestamp(),
-          });
-          await syncBatch.commit().catch(() => undefined);
-        }
-      }
-    } catch {
-      // Non-fatal public profile sync
-    }
-  }
+  const activeUsername = String(data.username || '');
 
   return {
     id: uid,
-    primaryEmail: String(merged.primaryEmail || rawEmail),
-    normalizedEmail: String(merged.normalizedEmail || canonicalEmail),
+    primaryEmail: String(data.primaryEmail || rawEmail),
+    normalizedEmail: String(data.normalizedEmail || canonicalEmail),
     originalSignupProvider:
-      mapFirebaseProviderId(String(merged.originalSignupProvider || '')) || preferredProvider,
-    displayName: String(merged.displayName || safeDisplayName),
-    avatarUrl: (merged.avatarUrl as string | null) ?? safeAvatar,
+      mapFirebaseProviderId(String(data.originalSignupProvider || '')) || preferredProvider,
+    displayName: String(data.displayName || safeDisplayName),
+    avatarUrl: (data.avatarUrl as string | null) ?? safeAvatar,
     username: activeUsername,
-    generatedAccountId: String(merged.generatedAccountId || ''),
-    preferredLanguage: isSupportedLocale(String(merged.preferredLanguage || ''))
-      ? (merged.preferredLanguage as SupportedLocale)
+    generatedAccountId: String(data.generatedAccountId || ''),
+    preferredLanguage: isSupportedLocale(String(data.preferredLanguage || ''))
+      ? (data.preferredLanguage as SupportedLocale)
       : validLang,
-    status: String(merged.status || 'active'),
+    status: String(data.status || 'active'),
     createdAt: toIsoString(data.createdAt, nowIso),
-    updatedAt: Object.keys(hydrationPatch).length > 0 ? nowIso : toIsoString(data.updatedAt, nowIso),
+    updatedAt: toIsoString(data.updatedAt, nowIso),
   };
 }
 
@@ -549,17 +494,10 @@ export async function syncAuthIdentities(firebaseUser: FirebaseUser): Promise<Au
 
   for (const entry of providers) {
     const existing = existingMap.get(entry.provider);
-    const hasValidCreatedAt =
-      existing?.createdAt instanceof Timestamp ||
-      (typeof existing?.createdAt === 'object' &&
-        existing?.createdAt !== null &&
-        'toDate' in existing.createdAt &&
-        typeof (existing.createdAt as { toDate?: unknown }).toDate === 'function');
     if (
       existing &&
       existing.providerUserId === entry.providerUserId &&
-      existing.verifiedEmail === entry.verifiedEmail &&
-      hasValidCreatedAt
+      existing.verifiedEmail === entry.verifiedEmail
     ) {
       continue;
     }
@@ -570,7 +508,7 @@ export async function syncAuthIdentities(firebaseUser: FirebaseUser): Promise<Au
       provider: entry.provider,
       providerUserId: entry.providerUserId,
       verifiedEmail: entry.verifiedEmail,
-      createdAt: hasValidCreatedAt ? existing!.createdAt : serverTimestamp(),
+      createdAt: existing?.createdAt instanceof Timestamp ? existing.createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     hasWrites = true;
@@ -689,15 +627,7 @@ export async function ensureActiveSessionOrThrow(params: {
 
   if (existingSessSnap.exists()) {
     const prev = existingSessSnap.data();
-    const hasValidCreatedAt =
-      prev.createdAt instanceof Timestamp ||
-      (typeof prev.createdAt === 'object' &&
-        prev.createdAt !== null &&
-        'toDate' in prev.createdAt &&
-        typeof (prev.createdAt as { toDate?: unknown }).toDate === 'function');
-    const hasValidProductId =
-      typeof prev.loginSourceProductId === 'string' && prev.loginSourceProductId.length >= 1;
-    if ((prev.status && prev.status !== 'Active') || !hasValidCreatedAt || !hasValidProductId) {
+    if (prev.status !== 'Active') {
       const freshId = rotateLocalTelemetrySessionId();
       return ensureActiveSessionOrThrow({
         ...params,
@@ -743,7 +673,6 @@ export async function ensureActiveSessionOrThrow(params: {
     uid,
     provider,
     providerIdentity,
-    loginSourceProductId: 'bb-accounts',
     deviceClientId: telemetry.deviceClientId,
     browserClientId: telemetry.browserClientId,
     deviceType: telemetry.deviceType,
@@ -774,7 +703,6 @@ export async function ensureActiveSessionOrThrow(params: {
     sessionId,
     provider,
     deviceSummary: `${telemetry.deviceName} · ${telemetry.browserName}`,
-    details: { loginSourceProductId: 'bb-accounts' },
   });
 
   return {
@@ -835,29 +763,43 @@ export function subscribeToSessionSecurity(
   telemetry: ClientTelemetryPayload,
   onForceSignOut: (reasonCode: string) => void
 ): Unsubscribe {
+  const sessPath = `users/${uid}/sessions/${sessionId}`;
   const sessRef = doc(db, 'users', uid, 'sessions', sessionId);
-  const unsubSession = onSnapshot(sessRef, (snap) => {
-    if (!snap.exists()) return;
-    const data = snap.data();
-    if (data.status && data.status !== 'Active') {
-      onForceSignOut('SESSION_ENDED');
+  const unsubSession = onSnapshot(
+    sessRef,
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (data.status && data.status !== 'Active') {
+        onForceSignOut('SESSION_ENDED');
+      }
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.GET, sessPath);
     }
-  });
+  );
 
+  const restrictionsPath = `users/${uid}/restrictions`;
   const restrictionsQuery = query(
     collection(db, 'users', uid, 'restrictions'),
     where('active', '==', true),
     limit(50)
   );
-  const unsubRestrictions = onSnapshot(restrictionsQuery, (snap) => {
-    for (const d of snap.docs) {
-      const rData = d.data();
-      if (doesRestrictionMatchTelemetry(rData, telemetry)) {
-        onForceSignOut(rData.type === 'device' ? 'DEVICE_BLOCKED' : 'BROWSER_BLOCKED');
-        break;
+  const unsubRestrictions = onSnapshot(
+    restrictionsQuery,
+    (snap) => {
+      for (const d of snap.docs) {
+        const rData = d.data();
+        if (doesRestrictionMatchTelemetry(rData, telemetry)) {
+          onForceSignOut(rData.type === 'device' ? 'DEVICE_BLOCKED' : 'BROWSER_BLOCKED');
+          break;
+        }
       }
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, restrictionsPath);
     }
-  });
+  );
 
   return () => {
     unsubSession();
@@ -897,8 +839,13 @@ export async function updateUserProfileRecord(
   batch.update(userRef, patch);
 
   if (payload.displayName !== undefined && currentUsername) {
-    const pubRef = doc(db, 'public_profiles', currentUsername);
-    batch.set(pubRef, {
+    batch.set(doc(db, 'reserved_usernames', currentUsername), {
+      username: currentUsername,
+      ownerUid: uid,
+      status: 'active',
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'public_profiles', currentUsername), {
       username: currentUsername,
       displayName: nextDisplayName,
       status: 'active',
@@ -1001,32 +948,6 @@ export async function changeUserUsernameAtomic(
   };
 }
 
-function parseEpochMs(value: unknown): number | null {
-  if (!value) return null;
-  if (value instanceof Timestamp) return value.toMillis();
-  if (
-    typeof value === 'object' &&
-    value !== null &&
-    'toMillis' in value &&
-    typeof (value as { toMillis?: unknown }).toMillis === 'function'
-  ) {
-    return (value as { toMillis: () => number }).toMillis();
-  }
-  if (
-    typeof value === 'object' &&
-    value !== null &&
-    'toDate' in value &&
-    typeof (value as { toDate?: unknown }).toDate === 'function'
-  ) {
-    return (value as { toDate: () => Date }).toDate().getTime();
-  }
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? null : parsed;
-  }
-  return null;
-}
-
 export async function fetchUserSessions(
   uid: string,
   currentSessionId: string
@@ -1046,17 +967,7 @@ export async function fetchUserSessions(
   for (const d of sessSnap.docs) {
     const data = d.data();
     const expMs = parseEpochMs(data.expiresAt);
-    const hasValidCreatedAt = parseEpochMs(data.createdAt) !== null;
-    const hasValidProductId =
-      typeof data.loginSourceProductId === 'string' && data.loginSourceProductId.length >= 1;
-    if (
-      data.status === 'Active' &&
-      d.id !== currentSessionId &&
-      expMs !== null &&
-      expMs <= nowMs &&
-      hasValidCreatedAt &&
-      hasValidProductId
-    ) {
+    if (data.status === 'Active' && d.id !== currentSessionId && expMs !== null && expMs <= nowMs) {
       expiredCandidates.push({
         id: d.id,
         expMs,
@@ -1086,7 +997,7 @@ export async function fetchUserSessions(
         });
       }
     } catch {
-      // If a legacy document cannot satisfy strict rules, fall back cleanly without breaking the list
+      // Fall back cleanly if rules reject a concurrent update
     }
   }
 
@@ -1115,7 +1026,12 @@ export async function fetchUserSessionDetails(
   sessionId: string,
   currentSessionId: string
 ): Promise<AccountSessionRecord> {
-  const snap = await getDoc(doc(db, 'users', uid, 'sessions', sessionId));
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'users', uid, 'sessions', sessionId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}/sessions/${sessionId}`);
+  }
   if (!snap.exists()) {
     throw new StoreActionError('Session not found.', 404, 'SESSION_NOT_FOUND');
   }
@@ -1157,9 +1073,14 @@ export async function logoutAllUserSessionsInFirestore(
   uid: string,
   currentSessionId: string
 ): Promise<void> {
-  const sessSnap = await getDocs(
-    query(collection(db, 'users', uid, 'sessions'), where('status', '==', 'Active'), limit(100))
-  );
+  let sessSnap;
+  try {
+    sessSnap = await getDocs(
+      query(collection(db, 'users', uid, 'sessions'), where('status', '==', 'Active'), limit(100))
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/sessions`);
+  }
 
   if (!sessSnap.empty) {
     const batch = writeBatch(db);
@@ -1188,7 +1109,12 @@ export async function blockSessionTarget(
   currentSessionId: string,
   type: 'browser' | 'device'
 ): Promise<boolean> {
-  const targetSnap = await getDoc(doc(db, 'users', uid, 'sessions', targetSessionId));
+  let targetSnap;
+  try {
+    targetSnap = await getDoc(doc(db, 'users', uid, 'sessions', targetSessionId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}/sessions/${targetSessionId}`);
+  }
   if (!targetSnap.exists()) {
     throw new StoreActionError('Session not found.', 404, 'SESSION_NOT_FOUND');
   }
@@ -1201,9 +1127,14 @@ export async function blockSessionTarget(
       : `${target.deviceName || 'Device'} (${target.osName || 'OS'})`.trim();
 
   const restrictionId = `rst_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  const activeSessionsSnap = await getDocs(
-    query(collection(db, 'users', uid, 'sessions'), where('status', '==', 'Active'), limit(100))
-  );
+  let activeSessionsSnap;
+  try {
+    activeSessionsSnap = await getDocs(
+      query(collection(db, 'users', uid, 'sessions'), where('status', '==', 'Active'), limit(100))
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/sessions`);
+  }
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'users', uid, 'restrictions', restrictionId), {
@@ -1322,7 +1253,12 @@ export async function deleteUserFirestoreGraph(uid: string, activeUsername: stri
 
   for (const sub of subcollections) {
     while (true) {
-      const snap = await getDocs(query(collection(db, 'users', uid, sub), limit(200)));
+      let snap;
+      try {
+        snap = await getDocs(query(collection(db, 'users', uid, sub), limit(200)));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, `users/${uid}/${sub}`);
+      }
       if (snap.empty) break;
 
       const batch = writeBatch(db);
@@ -1351,7 +1287,6 @@ export async function deleteUserFirestoreGraph(uid: string, activeUsername: stri
 
   const finalRefs: Array<ReturnType<typeof doc>> = [];
   for (const handle of handleSet) {
-    // Delete public_profiles before reserved_usernames so security rules can verify ownership
     finalRefs.push(doc(db, 'public_profiles', handle));
     finalRefs.push(doc(db, 'reserved_usernames', handle));
   }
