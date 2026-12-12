@@ -3,8 +3,8 @@ import type { DecodedIdToken } from 'firebase-admin/auth';
 import { revokeUserRefreshTokens, verifyFirebaseIdToken } from './firebaseAdmin';
 import {
   createCaptchaService,
-  type CaptchaMode,
   type CaptchaService,
+  type TurnstileVerifierFn,
 } from './captchaService';
 import {
   apiRateLimiter,
@@ -28,6 +28,7 @@ export interface RouteDependencies {
   revokeRefreshTokens?: (uid: string) => Promise<{ revoked: boolean; reason?: string }>;
   revocationRegistry?: RevocationRegistry;
   captchaService?: CaptchaService;
+  verifyTurnstileToken?: TurnstileVerifierFn;
   enforceCaptchaGate?: boolean;
 }
 
@@ -47,7 +48,11 @@ export function createApiRouter(deps: RouteDependencies = {}) {
   const verifyFn = deps.verifyIdToken || verifyFirebaseIdToken;
   const revokeFn = deps.revokeRefreshTokens || revokeUserRefreshTokens;
   const revocations = deps.revocationRegistry || defaultRevocationRegistry;
-  const captcha = deps.captchaService || createCaptchaService();
+  const captcha =
+    deps.captchaService ||
+    createCaptchaService(
+      deps.verifyTurnstileToken ? { verifyTurnstileToken: deps.verifyTurnstileToken } : undefined
+    );
   const enforceCaptchaGate = deps.enforceCaptchaGate !== false;
 
   router.use((_req, res, next) => {
@@ -130,26 +135,23 @@ export function createApiRouter(deps: RouteDependencies = {}) {
       status: 'ok',
       service: 'blackbox-accounts',
       auth: 'firebase-auth',
-      captcha: 'server-3d-gate',
+      captcha: 'cloudflare-turnstile',
     });
   });
 
   // ---------------------------------------------------------------------------
-  // Server-Side Human Verification CAPTCHA & OAuth Intent Endpoints
+  // Cloudflare Turnstile Human Verification & Provider-Bound OAuth Gate
   // ---------------------------------------------------------------------------
   router.get('/captcha/status', requireValidOrigin, (req, res) => {
     return res.json(captcha.getGateStatus(req));
   });
 
-  router.post(
-    '/captcha/challenge',
+  router.get(
+    '/captcha/config',
     requireValidOrigin,
     rateLimitMiddleware(captchaChallengeRateLimiter),
     (req, res) => {
-      const rawMode = typeof req.body?.mode === 'string' ? req.body.mode.trim().toLowerCase() : '3d';
-      const mode: CaptchaMode = rawMode === 'accessible' ? 'accessible' : '3d';
-      const payload = captcha.issueChallenge(req, res, mode);
-      return res.json(payload);
+      return res.json(captcha.getPublicConfig(req, res));
     }
   );
 
@@ -157,42 +159,20 @@ export function createApiRouter(deps: RouteDependencies = {}) {
     '/captcha/verify',
     requireValidOrigin,
     rateLimitMiddleware(captchaVerifyRateLimiter),
-    (req, res) => {
+    async (req, res) => {
       const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-      const result = captcha.verifyChallenge(req, res, body);
+      const result = await captcha.verifyTurnstileAndIssueAttempt(req, res, body);
       if (!result.ok) {
         return res.status(result.status).json({
           verified: false,
+          ok: false,
           code: result.code,
           message: result.message,
-          remainingAttempts: result.remainingAttempts ?? null,
-          challengeExhausted: Boolean(result.challengeExhausted),
+          errorCodes: result.errorCodes || [],
         });
       }
       return res.json({
         verified: true,
-        code: result.code,
-        passToken: result.passToken,
-        expiresAt: result.expiresAt,
-      });
-    }
-  );
-
-  router.post(
-    '/auth/oauth/start',
-    requireValidOrigin,
-    rateLimitMiddleware(authRateLimiter),
-    (req, res) => {
-      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-      const result = captcha.startOAuthAttempt(req, res, body);
-      if (!result.ok) {
-        return res.status(result.status).json({
-          ok: false,
-          code: result.code,
-          message: result.message,
-        });
-      }
-      return res.json({
         ok: true,
         code: result.code,
         provider: result.provider,

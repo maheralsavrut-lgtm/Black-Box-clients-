@@ -208,7 +208,7 @@ describe('Firebase Auth Express API Integration', () => {
         status: 'ok',
         service: 'blackbox-accounts',
         auth: 'firebase-auth',
-        captcha: 'server-3d-gate',
+        captcha: 'cloudflare-turnstile',
       });
 
       const unauth = await fetch(`${srv.baseUrl}/api/auth/verify`, { method: 'POST' });

@@ -293,56 +293,24 @@ export interface TranslationDictionary {
   };
   captcha: {
     badge: string;
-    title: string;
-    subtitle: string;
-    instructions3d: string;
-    instructionsAccessible: string;
-    targetLabel: string;
-    interactiveLabel: string;
-    resetPose: string;
-    refreshChallenge: string;
-    verifyButton: string;
+    modalTitle: string;
+    modalSubtitle: string;
+    providerPrompt: string;
+    loadingWidget: string;
     verifying: string;
     verifiedTitle: string;
     verifiedSubtitle: string;
-    switchToAccessible: string;
-    switchTo3d: string;
-    remainingAttempts: string;
-    timeRemaining: string;
-    expiredError: string;
-    attemptsExceededError: string;
-    incorrectError: string;
+    continueWithProvider: string;
+    retryChallenge: string;
+    cancelButton: string;
+    widgetLoadError: string;
+    widgetExpiredError: string;
+    verificationFailedError: string;
     bypassBlockedError: string;
     requiredError: string;
     oauthAttemptExpiredError: string;
     providerMismatchError: string;
     rateLimitedError: string;
-    fallback2dLabel: string;
-    moveControlsHint: string;
-    rotateLeft: string;
-    rotateRight: string;
-    tiltUp: string;
-    tiltDown: string;
-    startOrientationLabel: string;
-    sequenceLabel: string;
-    selectOutcomeLabel: string;
-    directions: {
-      north: string;
-      east: string;
-      south: string;
-      west: string;
-    };
-    tilts: {
-      up: string;
-      level: string;
-      down: string;
-    };
-    moves: {
-      turn_cw_90: string;
-      turn_ccw_90: string;
-      turn_180: string;
-      tilt_invert: string;
-    };
   };
   errorPages: {
     backButton: string;

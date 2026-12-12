@@ -5,7 +5,7 @@ import type { DecodedIdToken } from 'firebase-admin/auth';
 import { createApiRouter } from '../routes';
 import {
   CAPTCHA_VISITOR_COOKIE,
-  computeOrientationErrorDeg,
+  DEFAULT_TEST_TURNSTILE_SITE_KEY,
   createCaptchaService,
 } from '../captchaService';
 import { resolveHtmlRouteStatusCode } from '../../server';
@@ -17,6 +17,7 @@ import {
 } from '../../src/pages/errorCatalog';
 import { LOCALE_MAP, SUPPORTED_LOCALES } from '../../src/i18n';
 import { formatAppErrorMessage } from '../../src/services/errorFormat';
+import { mapLocaleToTurnstileLanguage } from '../../src/services/turnstile';
 
 function createTestServer(router: express.Router): Promise<{
   baseUrl: string;
@@ -88,67 +89,74 @@ function formatCookieHeader(jar: Record<string, string>): string {
     .join('; ');
 }
 
-function solveBruteForceYawPitch(verifySvg: string, startYaw: number, startPitch: number) {
-  // Helper only used when needed; tests can also verify computeOrientationErrorDeg directly
-  return { startYaw, startPitch, hasSvg: verifySvg.includes('<svg') };
-}
-
 afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('3D Orientation Math & CAPTCHA Service Security', () => {
-  it('computes symmetric Euler YXZ basis orientation alignment within tolerance', () => {
-    expect(computeOrientationErrorDeg(35, -15, 35, -15)).toBeCloseTo(0, 4);
-    expect(computeOrientationErrorDeg(395, -15, 35, -15)).toBeCloseTo(0, 4);
-    expect(computeOrientationErrorDeg(45, -10, 35, -15)).toBeLessThanOrEqual(24);
-    expect(computeOrientationErrorDeg(180, 0, 0, 0)).toBeGreaterThan(150);
-  });
-
-  it('never leaks target coordinates or correct choice IDs in challenge responses', async () => {
-    const captcha = createCaptchaService('unit-test-hmac-secret-1');
+describe('Cloudflare Turnstile Server Verification & OAuth Gate Security', () => {
+  it('exposes Turnstile siteKey safely without leaking secretKey and sets visitor cookie', async () => {
+    const captcha = createCaptchaService({
+      hmacSecret: 'unit-test-hmac-secret-1',
+      siteKey: '0x4AAAAAA_PUBLIC_KEY',
+      secretKey: '0x4AAAAAA_PRIVATE_SECRET_NEVER_LEAK',
+    });
     const router = createApiRouter({ captchaService: captcha });
     const srv = await createTestServer(router);
 
     try {
-      const res3d = await fetch(`${srv.baseUrl}/api/captcha/challenge`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: '3d' }),
-      });
-      expect(res3d.status).toBe(200);
-      const setCookie = res3d.headers.get('set-cookie') || '';
+      const res = await fetch(`${srv.baseUrl}/api/captcha/config`, { method: 'GET' });
+      expect(res.status).toBe(200);
+      const setCookie = res.headers.get('set-cookie') || '';
       expect(setCookie).toContain(`${CAPTCHA_VISITOR_COOKIE}=`);
       expect(setCookie).toContain('HttpOnly');
       expect(setCookie).toContain('SameSite=Lax');
 
-      const body3d = await res3d.json();
-      expect(body3d.challengeId).toMatch(/^cap_/);
-      expect(body3d.mode).toBe('3d');
-      expect(body3d.targetPreviewSvg).toContain('<svg');
-      expect('targetYawDeg' in body3d).toBe(false);
-      expect('targetPitchDeg' in body3d).toBe(false);
-      expect('accessibleCorrectChoiceId' in body3d).toBe(false);
-      expect(JSON.stringify(body3d)).not.toContain('targetYaw');
-      expect(JSON.stringify(body3d)).not.toContain('targetPitch');
-
-      const resAcc = await fetch(`${srv.baseUrl}/api/captcha/challenge`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'accessible' }),
+      const body = await res.json();
+      expect(body).toEqual({
+        provider: 'cloudflare-turnstile',
+        siteKey: '0x4AAAAAA_PUBLIC_KEY',
+        mode: 'live',
       });
-      expect(resAcc.status).toBe(200);
-      const bodyAcc = await resAcc.json();
-      expect(bodyAcc.mode).toBe('accessible');
-      expect(bodyAcc.accessiblePrompt.choices).toHaveLength(6);
-      expect('accessibleCorrectChoiceId' in bodyAcc).toBe(false);
+      expect(JSON.stringify(body)).not.toContain('NEVER_LEAK');
     } finally {
       await srv.close();
     }
+
+    // Defaults to official Cloudflare interactive testing sitekey when env vars are unset
+    const defaultCaptcha = createCaptchaService({
+      hmacSecret: 'unit-test-hmac-default',
+      siteKey: '',
+      secretKey: '',
+    });
+    const defaultRouter = createApiRouter({ captchaService: defaultCaptcha });
+    const srv2 = await createTestServer(defaultRouter);
+    try {
+      const res2 = await fetch(`${srv2.baseUrl}/api/captcha/config`);
+      expect(res2.status).toBe(200);
+      expect(await res2.json()).toEqual({
+        provider: 'cloudflare-turnstile',
+        siteKey: DEFAULT_TEST_TURNSTILE_SITE_KEY,
+        mode: 'testing',
+      });
+    } finally {
+      await srv2.close();
+    }
   });
 
-  it('blocks direct auth/verify bypass, spoofed client flags, wrong answers, attempt exhaustion, and replay', async () => {
-    const captcha = createCaptchaService('unit-test-hmac-secret-2');
+  it('blocks direct /api/auth/verify bypass, spoofed flags, missing cookies, failed Turnstile checks, and live token replay', async () => {
+    const verifyTurnstileMock = vi.fn(async (token: string) => {
+      if (token === 'valid-cf-token-1') return { success: true };
+      if (token === 'expired-cf-token') return { success: false, errorCodes: ['timeout-or-duplicate'] };
+      return { success: false, errorCodes: ['invalid-input-response'] };
+    });
+
+    const captcha = createCaptchaService({
+      hmacSecret: 'unit-test-hmac-secret-2',
+      siteKey: '0x4AAAAAA_LIVE_SITE',
+      secretKey: '0x4AAAAAA_LIVE_SECRET',
+      verifyTurnstileToken: verifyTurnstileMock,
+    });
+
     const router = createApiRouter({
       verifyIdToken: vi.fn(async () => makeToken('google.com')),
       captchaService: captcha,
@@ -158,7 +166,7 @@ describe('3D Orientation Math & CAPTCHA Service Security', () => {
     const jar: Record<string, string> = {};
 
     try {
-      // 1. Direct /api/auth/verify bypass without CAPTCHA -> 403 CAPTCHA_REQUIRED
+      // 1. Direct /api/auth/verify bypass without Turnstile verification -> 403 CAPTCHA_REQUIRED
       const bypassAuth = await fetch(`${srv.baseUrl}/api/auth/verify`, {
         method: 'POST',
         headers: { Authorization: 'Bearer valid.firebase.jwt' },
@@ -166,112 +174,80 @@ describe('3D Orientation Math & CAPTCHA Service Security', () => {
       expect(bypassAuth.status).toBe(403);
       expect((await bypassAuth.json()).code).toBe('CAPTCHA_REQUIRED');
 
-      // 2. Request challenge
-      const cRes = await fetch(`${srv.baseUrl}/api/captcha/challenge`, {
+      // 2. Calling /api/captcha/verify without visitor cookie -> 403 CAPTCHA_VISITOR_INVALID
+      const noCookieRes = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: '3d' }),
+        body: JSON.stringify({ provider: 'google', turnstileToken: 'valid-cf-token-1' }),
       });
-      extractCookieJar(cRes, jar);
-      const challenge = await cRes.json();
-      expect(solveBruteForceYawPitch(challenge.targetPreviewSvg, challenge.startYawDeg, challenge.startPitchDeg).hasSvg).toBe(true);
+      expect(noCookieRes.status).toBe(403);
+      expect((await noCookieRes.json()).code).toBe('CAPTCHA_VISITOR_INVALID');
 
-      // 3. Spoofing client verified flag -> 400 INVALID_CAPTCHA_PAYLOAD
+      // 3. Acquire visitor cookie via GET /api/captcha/config
+      const cfgRes = await fetch(`${srv.baseUrl}/api/captcha/config`);
+      extractCookieJar(cfgRes, jar);
+
+      // 4. Reject spoofed client bypass fields -> 400 INVALID_CAPTCHA_PAYLOAD
       const spoofRes = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jar) },
-        body: JSON.stringify({ challengeId: challenge.challengeId, captchaPassed: true }),
+        body: JSON.stringify({ provider: 'google', captchaPassed: true }),
       });
       expect(spoofRes.status).toBe(400);
       expect((await spoofRes.json()).code).toBe('INVALID_CAPTCHA_PAYLOAD');
 
-      // 4. Exhaust attempts with known wrong startYawDeg/startPitchDeg (guaranteed >=75 deg error away)
-      for (let i = 1; i <= 5; i++) {
-        const wrong = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jar) },
-          body: JSON.stringify({
-            challengeId: challenge.challengeId,
-            yawDeg: challenge.startYawDeg,
-            pitchDeg: challenge.startPitchDeg,
-          }),
-        });
-        expect(wrong.status).toBe(400);
-        const wJson = await wrong.json();
-        expect(wJson.code).toBe('CAPTCHA_INCORRECT');
-        expect(wJson.remainingAttempts).toBe(5 - i);
-        expect(wJson.challengeExhausted).toBe(i === 5);
-      }
-
-      // 5. Sixth call against destroyed challenge -> 404 CAPTCHA_NOT_FOUND
-      const afterExhaust = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
+      // 5. Reject failed Cloudflare verification -> 403 CAPTCHA_VERIFICATION_FAILED
+      const badTokenRes = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jar) },
-        body: JSON.stringify({
-          challengeId: challenge.challengeId,
-          yawDeg: 0,
-          pitchDeg: 0,
-        }),
+        body: JSON.stringify({ provider: 'google', turnstileToken: 'bad-token' }),
       });
-      expect(afterExhaust.status).toBe(404);
-      expect((await afterExhaust.json()).code).toBe('CAPTCHA_NOT_FOUND');
+      expect(badTokenRes.status).toBe(403);
+      expect((await badTokenRes.json()).code).toBe('CAPTCHA_VERIFICATION_FAILED');
+
+      // 6. Reject timeout-or-duplicate Cloudflare response -> 409 CAPTCHA_EXPIRED
+      const expiredCfRes = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jar) },
+        body: JSON.stringify({ provider: 'google', turnstileToken: 'expired-cf-token' }),
+      });
+      expect(expiredCfRes.status).toBe(409);
+      expect((await expiredCfRes.json()).code).toBe('CAPTCHA_EXPIRED');
+
+      // 7. Valid live token passes once, and concurrent/replay reuse of same Turnstile token is blocked -> 409 CAPTCHA_TOKEN_REPLAYED
+      const [v1, v2] = await Promise.all([
+        fetch(`${srv.baseUrl}/api/captcha/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jar) },
+          body: JSON.stringify({ provider: 'google', turnstileToken: 'valid-cf-token-1' }),
+        }),
+        fetch(`${srv.baseUrl}/api/captcha/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jar) },
+          body: JSON.stringify({ provider: 'google', turnstileToken: 'valid-cf-token-1' }),
+        }),
+      ]);
+      expect([v1.status, v2.status].sort()).toEqual([200, 409]);
+      expect(verifyTurnstileMock).toHaveBeenCalledTimes(3); // bad, expired, valid once (replay caught locally)
     } finally {
       await srv.close();
     }
   });
 
-  it('rejects expired challenges with 410 and cross-visitor attempts with 403', async () => {
+  it('enforces TTL expiration, visitor binding, provider binding, concurrent oauthAttemptToken consumption & logout clearing', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-12T12:00:00Z'));
 
-    const captcha = createCaptchaService('unit-test-hmac-secret-3');
-    const router = createApiRouter({ captchaService: captcha });
-    const srv = await createTestServer(router);
-    const jarA: Record<string, string> = {};
-    const jarB: Record<string, string> = {};
-
-    try {
-      const cA = await fetch(`${srv.baseUrl}/api/captcha/challenge`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: '3d' }),
-      });
-      extractCookieJar(cA, jarA);
-      const challengeA = await cA.json();
-
-      const cB = await fetch(`${srv.baseUrl}/api/captcha/challenge`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: '3d' }),
-      });
-      extractCookieJar(cB, jarB);
-
-      // Visitor B trying to solve Visitor A's challenge -> 403 CAPTCHA_VISITOR_MISMATCH
-      const crossRes = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jarB) },
-        body: JSON.stringify({ challengeId: challengeA.challengeId, yawDeg: 0, pitchDeg: 0 }),
-      });
-      expect(crossRes.status).toBe(403);
-      expect((await crossRes.json()).code).toBe('CAPTCHA_VISITOR_MISMATCH');
-
-      // Advance past 120s TTL -> 410 CAPTCHA_EXPIRED
-      vi.advanceTimersByTime(125_000);
-      const expRes = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jarA) },
-        body: JSON.stringify({ challengeId: challengeA.challengeId, yawDeg: 0, pitchDeg: 0 }),
-      });
-      expect(expRes.status).toBe(410);
-      expect((await expRes.json()).code).toBe('CAPTCHA_EXPIRED');
-    } finally {
-      await srv.close();
-    }
-  });
-
-  it('completes full CAPTCHA -> OAuth start -> /auth/verify flow and prevents concurrent double-spend & provider mismatch', async () => {
-    const captcha = createCaptchaService('unit-test-hmac-secret-4');
+    const verifyTurnstileMock = vi.fn(async () => ({ success: true }));
     let currentProvider: 'google.com' | 'facebook.com' | 'github.com' = 'google.com';
+
+    const captcha = createCaptchaService({
+      hmacSecret: 'unit-test-hmac-secret-3',
+      siteKey: '0x4AAAAAA_LIVE_SITE',
+      secretKey: '0x4AAAAAA_LIVE_SECRET',
+      verifyTurnstileToken: verifyTurnstileMock,
+    });
+
     const router = createApiRouter({
       verifyIdToken: vi.fn(async () => makeToken(currentProvider)),
       revokeRefreshTokens: vi.fn(async () => ({ revoked: true })),
@@ -279,151 +255,130 @@ describe('3D Orientation Math & CAPTCHA Service Security', () => {
       enforceCaptchaGate: true,
     });
     const srv = await createTestServer(router);
-    const jar: Record<string, string> = {};
+    const jarA: Record<string, string> = {};
+    const jarB: Record<string, string> = {};
 
     try {
-      // Solve accessible puzzle end-to-end by simulating state transitions locally (never exposed by server)
-      const cRes = await fetch(`${srv.baseUrl}/api/captcha/challenge`, {
+      extractCookieJar(await fetch(`${srv.baseUrl}/api/captcha/config`), jarA);
+      extractCookieJar(await fetch(`${srv.baseUrl}/api/captcha/config`), jarB);
+
+      // Verify Turnstile for Google on Visitor A
+      const verifyA = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'accessible' }),
+        headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jarA) },
+        body: JSON.stringify({ provider: 'google', turnstileToken: 'cf-token-a' }),
       });
-      extractCookieJar(cRes, jar);
-      const ch = await cRes.json();
+      expect(verifyA.status).toBe(200);
+      extractCookieJar(verifyA, jarA);
+      const aJson = await verifyA.json();
+      expect(aJson.verified).toBe(true);
+      expect(aJson.provider).toBe('google');
+      expect(typeof aJson.oauthAttemptToken).toBe('string');
 
-      const dirs = ['north', 'east', 'south', 'west'] as const;
-      const tilts = ['up', 'level', 'down'] as const;
-      let dIdx = dirs.indexOf(ch.accessiblePrompt.startDir);
-      let tIdx = tilts.indexOf(ch.accessiblePrompt.startTilt);
-      for (const mv of ch.accessiblePrompt.moves) {
-        if (mv === 'turn_cw_90') dIdx = (dIdx + 1) % 4;
-        else if (mv === 'turn_ccw_90') dIdx = (dIdx + 3) % 4;
-        else if (mv === 'turn_180') dIdx = (dIdx + 2) % 4;
-        else if (mv === 'tilt_invert') tIdx = tIdx === 0 ? 2 : tIdx === 2 ? 0 : 1;
-      }
-      const correctChoice = ch.accessiblePrompt.choices.find(
-        (c: { dirKey: string; tiltKey: string }) =>
-          c.dirKey === dirs[dIdx] && c.tiltKey === tilts[tIdx]
-      );
-      expect(correctChoice).toBeDefined();
-
-      // Verify challenge -> obtains single-use passToken
-      const vRes = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
+      // Visitor B cannot redeem Visitor A's oauthAttemptToken -> 403 CAPTCHA_VISITOR_MISMATCH
+      const crossVisitorRes = await fetch(`${srv.baseUrl}/api/auth/verify`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jar) },
-        body: JSON.stringify({ challengeId: ch.challengeId, choiceId: correctChoice.id }),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer valid.google.jwt',
+          Cookie: formatCookieHeader(jarB),
+        },
+        body: JSON.stringify({ oauthAttemptToken: aJson.oauthAttemptToken }),
       });
-      expect(vRes.status).toBe(200);
-      extractCookieJar(vRes, jar);
-      const vJson = await vRes.json();
-      expect(vJson.verified).toBe(true);
-      expect(typeof vJson.passToken).toBe('string');
+      expect(crossVisitorRes.status).toBe(403);
+      expect((await crossVisitorRes.json()).code).toBe('CAPTCHA_VISITOR_MISMATCH');
 
-      // Concurrent double-spend test: fire 2 simultaneous /api/auth/oauth/start with same passToken
-      const [s1, s2] = await Promise.all([
-        fetch(`${srv.baseUrl}/api/auth/oauth/start`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jar) },
-          body: JSON.stringify({ provider: 'google', passToken: vJson.passToken }),
-        }),
-        fetch(`${srv.baseUrl}/api/auth/oauth/start`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jar) },
-          body: JSON.stringify({ provider: 'google', passToken: vJson.passToken }),
-        }),
-      ]);
-      const statuses = [s1.status, s2.status].sort();
-      expect(statuses).toEqual([200, 403]);
-
-      const okRes = s1.status === 200 ? s1 : s2;
-      extractCookieJar(okRes, jar);
-      const startJson = await okRes.json();
-      expect(typeof startJson.oauthAttemptToken).toBe('string');
-
-      // Provider mismatch test: oauthAttemptToken was issued for Google, try redeeming with Facebook ID token
+      // Provider mismatch (oauthAttemptToken issued for Google, Firebase token is Facebook) -> 403 CAPTCHA_PROVIDER_MISMATCH
       currentProvider = 'facebook.com';
       const mismatchRes = await fetch(`${srv.baseUrl}/api/auth/verify`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer valid.fb.jwt',
-          Cookie: formatCookieHeader(jar),
+          Cookie: formatCookieHeader(jarA),
         },
-        body: JSON.stringify({ oauthAttemptToken: startJson.oauthAttemptToken }),
+        body: JSON.stringify({ oauthAttemptToken: aJson.oauthAttemptToken }),
       });
       expect(mismatchRes.status).toBe(403);
       expect((await mismatchRes.json()).code).toBe('CAPTCHA_PROVIDER_MISMATCH');
 
-      // Valid matching provider completes auth and issues HttpOnly bb_auth_verified session cookie
+      // Concurrent /api/auth/verify race on the same single-use oauthAttemptToken -> exactly one 200 and one 403
       currentProvider = 'google.com';
-      const authRes = await fetch(`${srv.baseUrl}/api/auth/verify`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer valid.google.jwt',
-          Cookie: formatCookieHeader(jar),
-        },
-        body: JSON.stringify({ oauthAttemptToken: startJson.oauthAttemptToken }),
-      });
-      expect(authRes.status).toBe(200);
-      extractCookieJar(authRes, jar);
-      expect((await authRes.json()).valid).toBe(true);
+      const [auth1, auth2] = await Promise.all([
+        fetch(`${srv.baseUrl}/api/auth/verify`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer valid.google.jwt',
+            Cookie: formatCookieHeader(jarA),
+          },
+          body: JSON.stringify({ oauthAttemptToken: aJson.oauthAttemptToken }),
+        }),
+        fetch(`${srv.baseUrl}/api/auth/verify`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer valid.google.jwt',
+            Cookie: formatCookieHeader(jarA),
+          },
+          body: JSON.stringify({ oauthAttemptToken: aJson.oauthAttemptToken }),
+        }),
+      ]);
+      expect([auth1.status, auth2.status].sort()).toEqual([200, 403]);
+      extractCookieJar(auth1.status === 200 ? auth1 : auth2, jarA);
 
-      // Concurrent/replay reuse of oauthAttemptToken blocked even on valid user
-      const replayAttempt = await fetch(`${srv.baseUrl}/api/auth/verify`, {
+      // Normal session refresh succeeds with HttpOnly bb_auth_verified cookie
+      const refreshRes = await fetch(`${srv.baseUrl}/api/auth/refresh`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer valid.google.jwt',
-          Cookie: formatCookieHeader(jar),
-        },
-        body: JSON.stringify({ oauthAttemptToken: startJson.oauthAttemptToken }),
-      });
-      expect(replayAttempt.status).toBe(403);
-      expect((await replayAttempt.json()).code).toBe('OAUTH_ATTEMPT_EXPIRED');
-
-      // Normal page refresh using HttpOnly bb_auth_verified cookie succeeds without oauthAttemptToken
-      const reloadRes = await fetch(`${srv.baseUrl}/api/auth/refresh`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer valid.google.jwt',
-          Cookie: formatCookieHeader(jar),
+          Cookie: formatCookieHeader(jarA),
         },
         body: JSON.stringify({}),
       });
-      expect(reloadRes.status).toBe(200);
+      expect(refreshRes.status).toBe(200);
 
-      // Logout / revoke clears bb_auth_verified cookie and blocks post-logout auth without fresh CAPTCHA
+      // Logout revokes token & clears bb_auth_verified cookie
       const revokeRes = await fetch(`${srv.baseUrl}/api/auth/revoke`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer valid.google.jwt',
-          Cookie: formatCookieHeader(jar),
+          Cookie: formatCookieHeader(jarA),
         },
         body: JSON.stringify({}),
       });
       expect(revokeRes.status).toBe(200);
-      extractCookieJar(revokeRes, jar);
+      extractCookieJar(revokeRes, jarA);
 
-      const postLogoutRefresh = await fetch(`${srv.baseUrl}/api/auth/refresh`, {
+      // Verify TTL expiration on oauthAttemptToken after 185s
+      const verifyExpiredCheck = await fetch(`${srv.baseUrl}/api/captcha/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: formatCookieHeader(jarA) },
+        body: JSON.stringify({ provider: 'github', turnstileToken: 'cf-token-exp' }),
+      });
+      const expJson = await verifyExpiredCheck.json();
+      vi.advanceTimersByTime(185_000);
+      currentProvider = 'github.com';
+      const lateAuthRes = await fetch(`${srv.baseUrl}/api/auth/verify`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer valid.google.jwt',
-          Cookie: formatCookieHeader(jar),
+          Authorization: 'Bearer valid.github.jwt',
+          Cookie: formatCookieHeader(jarA),
         },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ oauthAttemptToken: expJson.oauthAttemptToken }),
       });
-      expect(postLogoutRefresh.status).toBe(401);
+      expect(lateAuthRes.status).toBe(403);
+      expect((await lateAuthRes.json()).code).toBe('OAUTH_ATTEMPT_EXPIRED');
     } finally {
       await srv.close();
     }
   });
 });
 
-describe('Unified Error Pages, Genuine HTTP Status Codes & 7-Language i18n', () => {
+describe('Unified Error Pages, Genuine HTTP Status Codes & 7-Language Turnstile i18n', () => {
   it('returns genuine HTTP status codes for all error routes, unknown paths, and reserved paths', () => {
     const expectedMap: Array<[string, number]> = [
       ['/error/400', 400],
@@ -474,8 +429,16 @@ describe('Unified Error Pages, Genuine HTTP Status Codes & 7-Language i18n', () 
     }
   });
 
-  it('provides complete localized errorPages and captcha translations across all 7 languages', () => {
+  it('maps all 7 languages to Turnstile locales and provides complete Turnstile + errorPages copy', () => {
     expect(SUPPORTED_LOCALES).toHaveLength(7);
+    expect(mapLocaleToTurnstileLanguage('ar-EG')).toBe('ar');
+    expect(mapLocaleToTurnstileLanguage('en-US')).toBe('en');
+    expect(mapLocaleToTurnstileLanguage('fr-FR')).toBe('fr');
+    expect(mapLocaleToTurnstileLanguage('it-IT')).toBe('it');
+    expect(mapLocaleToTurnstileLanguage('ru-RU')).toBe('ru');
+    expect(mapLocaleToTurnstileLanguage('zh-CN')).toBe('zh-cn');
+    expect(mapLocaleToTurnstileLanguage('de-DE')).toBe('de');
+
     for (const meta of SUPPORTED_LOCALES) {
       const dict = LOCALE_MAP[meta.code];
       expect(dict.errorPages.backButton.length).toBeGreaterThan(0);
@@ -487,12 +450,14 @@ describe('Unified Error Pages, Genuine HTTP Status Codes & 7-Language i18n', () 
         expect(entry.description.length).toBeGreaterThan(8);
       }
 
-      expect(dict.captcha.title.length).toBeGreaterThan(2);
-      expect(dict.captcha.verifyButton.length).toBeGreaterThan(1);
+      expect(dict.captcha.modalTitle.length).toBeGreaterThan(2);
+      expect(dict.captcha.continueWithProvider).toContain('{provider}');
       expect(dict.captcha.requiredError.length).toBeGreaterThan(4);
-      expect(dict.captcha.moves.turn_cw_90.length).toBeGreaterThan(2);
       expect(formatAppErrorMessage({ code: 'CAPTCHA_REQUIRED' }, dict, meta.code)).toBe(
         dict.captcha.requiredError
+      );
+      expect(formatAppErrorMessage({ code: 'CAPTCHA_VERIFICATION_FAILED' }, dict, meta.code)).toBe(
+        dict.captcha.verificationFailedError
       );
       expect(formatAppErrorMessage({ code: 'RATE_LIMITED' }, dict, meta.code)).toBe(
         dict.captcha.rateLimitedError

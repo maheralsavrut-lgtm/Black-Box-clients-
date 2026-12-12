@@ -38,11 +38,9 @@ export function formatAppErrorMessage(
   }
   if (
     code === 'CAPTCHA_REQUIRED' ||
-    code === 'CAPTCHA_PASS_INVALID' ||
-    code === 'CAPTCHA_PASS_USED' ||
-    code === 'CAPTCHA_PASS_EXPIRED' ||
     code === 'CAPTCHA_VISITOR_INVALID' ||
-    code === 'CAPTCHA_VISITOR_MISMATCH'
+    code === 'CAPTCHA_VISITOR_MISMATCH' ||
+    code === 'CAPTCHA_TOKEN_MISSING'
   ) {
     return t.captcha.requiredError;
   }
@@ -56,16 +54,13 @@ export function formatAppErrorMessage(
   if (code === 'CAPTCHA_PROVIDER_MISMATCH') {
     return t.captcha.providerMismatchError;
   }
-  if (code === 'CAPTCHA_EXPIRED') {
-    return t.captcha.expiredError;
+  if (code === 'CAPTCHA_EXPIRED' || code === 'CAPTCHA_TOKEN_REPLAYED') {
+    return t.captcha.widgetExpiredError;
   }
-  if (code === 'CAPTCHA_ATTEMPTS_EXCEEDED') {
-    return t.captcha.attemptsExceededError;
+  if (code === 'CAPTCHA_VERIFICATION_FAILED') {
+    return t.captcha.verificationFailedError;
   }
-  if (code === 'CAPTCHA_INCORRECT') {
-    return t.captcha.incorrectError;
-  }
-  if (code === 'INVALID_CAPTCHA_PAYLOAD' || code === 'INVALID_CAPTCHA_COORDINATES') {
+  if (code === 'INVALID_CAPTCHA_PAYLOAD') {
     return t.captcha.bypassBlockedError;
   }
   if (code === 'RATE_LIMITED') {

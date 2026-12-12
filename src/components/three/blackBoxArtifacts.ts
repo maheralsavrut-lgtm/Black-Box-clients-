@@ -2,8 +2,6 @@ import * as THREE from 'three';
 import type { ErrorPageCode } from '../../pages/errorCatalog';
 import { ERROR_CATALOG_META } from '../../pages/errorCatalog';
 
-export type CaptchaModelVariant = 'core-cube' | 'faceted-prism' | 'hex-vault';
-
 export interface BlackBoxErrorArtifactHandle {
   root: THREE.Group;
   coreGroup: THREE.Group;
@@ -12,11 +10,6 @@ export interface BlackBoxErrorArtifactHandle {
   bracketsGroup: THREE.Group;
   coreLight: THREE.PointLight;
   emissiveMaterial: THREE.MeshStandardMaterial;
-  dispose: () => void;
-}
-
-export interface BlackBoxCaptchaArtifactHandle {
-  root: THREE.Group;
   dispose: () => void;
 }
 
@@ -181,119 +174,6 @@ export function createBlackBoxErrorArtifact(code: ErrorPageCode): BlackBoxErrorA
     bracketsGroup,
     coreLight,
     emissiveMaterial,
-    dispose: () => disposeThreeHierarchy(root),
-  };
-}
-
-/**
- * Builds the interactive 3D CAPTCHA model whose faces and markers strictly match
- * server/captchaService.ts's Euler YXZ wireframe renderer.
- */
-export function createBlackBoxCaptchaArtifact(
-  variant: CaptchaModelVariant
-): BlackBoxCaptchaArtifactHandle {
-  const root = new THREE.Group();
-
-  const chassisMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#111318'),
-    metalness: 0.72,
-    roughness: 0.46,
-  });
-
-  const frontFaceMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#1D4ED8'),
-    emissive: new THREE.Color('#1E40AF'),
-    emissiveIntensity: 0.45,
-    metalness: 0.45,
-    roughness: 0.26,
-  });
-
-  const topCrownMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#CBD5E1'),
-    metalness: 0.9,
-    roughness: 0.16,
-  });
-
-  const notchMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#F8FAFC'),
-    emissive: new THREE.Color('#3B82F6'),
-    emissiveIntensity: 0.65,
-    metalness: 0.3,
-    roughness: 0.15,
-  });
-
-  const emblemMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#60A5FA'),
-    emissive: new THREE.Color('#3B82F6'),
-    emissiveIntensity: 0.85,
-    metalness: 0.35,
-    roughness: 0.18,
-  });
-
-  // 1. Primary 1.84-unit cube (+Z = front face, +Y = top face)
-  const faceMaterials = [
-    chassisMat, // +X right
-    chassisMat, // -X left
-    topCrownMat, // +Y top silver crown
-    chassisMat, // -Y bottom
-    frontFaceMat, // +Z royal blue front face
-    chassisMat, // -Z back
-  ];
-  const cubeGeo = new THREE.BoxGeometry(1.84, 1.84, 1.84);
-  const cubeMesh = new THREE.Mesh(cubeGeo, faceMaterials);
-  root.add(cubeMesh);
-
-  // 2. Crisp silver wireframe edge frame matching server SVG outline
-  const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.86, 1.86, 1.86));
-  const edgeMat = new THREE.LineBasicMaterial({
-    color: new THREE.Color('#E2E8F0'),
-    transparent: true,
-    opacity: 0.72,
-  });
-  root.add(new THREE.LineSegments(edgeGeo, edgeMat));
-
-  // 3. Variant-specific front emblem (+Z face at z = 0.94)
-  let emblemGeo: THREE.BufferGeometry;
-  if (variant === 'faceted-prism') {
-    emblemGeo = new THREE.OctahedronGeometry(0.56, 0);
-    const prism = new THREE.Mesh(emblemGeo, emblemMat);
-    prism.position.set(0, 0, 0.94);
-    prism.scale.set(1, 1, 0.16);
-    root.add(prism);
-  } else if (variant === 'hex-vault') {
-    emblemGeo = new THREE.CylinderGeometry(0.52, 0.52, 0.1, 6);
-    const hex = new THREE.Mesh(emblemGeo, emblemMat);
-    hex.rotation.x = Math.PI / 2;
-    hex.rotation.y = Math.PI / 6;
-    hex.position.set(0, 0, 0.95);
-    root.add(hex);
-  } else {
-    emblemGeo = new THREE.BoxGeometry(0.8, 0.8, 0.1);
-    const coreSq = new THREE.Mesh(emblemGeo, emblemMat);
-    coreSq.position.set(0, 0, 0.95);
-    root.add(coreSq);
-  }
-
-  // 4. Prominent top alignment notch at (0, 0.95, 0.25) matching SVG notch circle
-  const notchGeo = new THREE.SphereGeometry(0.16, 20, 20);
-  const notchMesh = new THREE.Mesh(notchGeo, notchMat);
-  notchMesh.position.set(0, 0.96, 0.28);
-  root.add(notchMesh);
-
-  // 5. Recessed silver corner pins for spatial depth cueing
-  const pinGeo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
-  for (const sx of [-1, 1]) {
-    for (const sy of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const pin = new THREE.Mesh(pinGeo, topCrownMat);
-        pin.position.set(sx * 0.86, sy * 0.86, sz * 0.86);
-        root.add(pin);
-      }
-    }
-  }
-
-  return {
-    root,
     dispose: () => disposeThreeHierarchy(root),
   };
 }
